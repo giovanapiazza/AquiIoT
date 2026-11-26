@@ -3,6 +3,9 @@
 // salvas na flash e sao gravadas pelo botao "Adicionar setor" da interface,
 // junto com o firmware. Campo vazio usa o padrao deste .bin (PADRAO_*):
 //   - aba Basica: so a area (PPSSAA), o numero do ESP32 (NN) e os sensores;
+//   - sensores: a interface marca quais estao ligados (LDR, microfone, DHT11
+//     ou termistor, buzzer); as ligacoes sao fixas e o firmware so ativa os
+//     marcados. O mesmo .bin serve para qualquer combinacao.
 //   - aba Avancada: tudo o que for preenchido.
 //
 // Usa o Wi-Fi em dois modos ao mesmo tempo:
@@ -24,6 +27,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <DHT.h>
+#include <esp_arduino_version.h>
 #include <esp_partition.h>
 #include <esp_wifi.h>
 #include <esp_wifi_ap_get_sta_list.h>
@@ -44,7 +48,19 @@ const char* PADRAO_REDE_CHAVEIROS = "AquiIoT_Setor_01"; // = PADRAO_REDE do chav
 const char* PADRAO_SENHA_CHAVEIROS = "12345678";
 const char* PADRAO_CHAVE_DISPOSITIVO = "MUDE_ESTA_CHAVE_DOS_CHAVEIROS";
 const char* PADRAO_CHAVE_SERVIDOR = "MUDE_ESTA_CHAVE_DO_SERVIDOR";
-const bool PADRAO_SENSORES = true;
+// Sensores (bits do campo "sensores" da configuracao). Ligacoes fixas:
+//   LDR       GPIO34 (3V3 - LDR - GPIO34 - 10k - GND)
+//   Microfone GPIO35 (AO do modulo, VCC em 3V3)
+//   DHT11     GPIO32 (DATA)                       } mesmo pino: use um ou outro
+//   Termistor GPIO32 (3V3 - NTC - GPIO32 - 10k - GND) }
+//   Buzzer    GPIO25 (1k em serie, buzzer passivo) toca nos avisos do servidor
+const uint8_t SENSOR_LDR = 0x01;
+const uint8_t SENSOR_MICROFONE = 0x02;
+const uint8_t SENSOR_DHT11 = 0x04;
+const uint8_t SENSOR_TERMISTOR = 0x08;
+const uint8_t SENSOR_BUZZER = 0x10;
+const uint8_t SENSORES_POR_BITS = 0x80; // campo com bits (senao: 0 padrao, 1 ligados, 2 desligados)
+const uint8_t PADRAO_SENSORES = SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11;
 
 const bool REDE_INVISIVEL = true; // a rede dos chaveiros nao aparece na lista
 const int MAX_CLIENTES_WIFI = 4;
@@ -63,7 +79,7 @@ struct ConfigSetor {
   char senhaChaveiros[65];
   char chave[65];         // X-Device-Key dos chaveiros
   char chaveServidor[65]; // X-API-Key de POST /aviso
-  uint8_t sensores;       // 0 = padrao, 1 = ligados, 2 = desligados
+  uint8_t sensores;       // 0x80 | bits SENSOR_*; antigo: 0 = padrao, 1 = ligados, 2 = desligados
   uint32_t soma;
 };
 // A interface web monta este bloco byte a byte (servidor/front/src/services/serial.js)
@@ -75,11 +91,21 @@ bool configSalva = false;
 // Valores efetivos (salvos ou padrao)
 String codigoLocal, espId, redeSta, senhaSta, urlBackend, redeChaveiros, senhaChaveiros,
     chaveDispositivo, chaveServidor;
-bool sensoresLigados = PADRAO_SENSORES;
+uint8_t sensoresAtivos = PADRAO_SENSORES;
+bool sensoresLigados = true; // algum sensor de leitura ativo
 
 const int PINO_LDR = 34;       // ADC1 / divisor de tensao
 const int PINO_MICROFONE = 35; // ADC1 / AO do modulo de microfone
-const int PINO_DHT = 32;       // dados do DHT11
+const int PINO_DHT = 32;       // dados do DHT11 ou meio do divisor do termistor
+const int PINO_BUZZER = 25;
+// Termistor NTC 10 kOhm (B = 3950) entre 3V3 e GPIO32, resistor fixo de 10 kOhm ate o GND
+const float NTC_R0 = 10000.0f;     // resistencia do NTC a 25 C
+const float NTC_BETA = 3950.0f;    // coeficiente B do datasheet
+const float NTC_R_FIXO = 10000.0f; // resistor fixo do divisor
+const float NTC_VCC_MV = 3300.0f;
+const int NTC_AMOSTRAS = 16;
+const unsigned long DURACAO_BIP_MS = 300;
+const int BIPS_AVISO = 3;
 const unsigned long INTERVALO_SENSORES_MS = 5000;
 const unsigned long INTERVALO_ENVIO_SENSORES_MS = 30000;
 const unsigned long JANELA_MIC_MS = 25;
@@ -128,8 +154,8 @@ struct Leitura {
   bool valida = false;
   float temperatura = NAN;
   float umidade = NAN;
-  int luminosidade = 0;
-  int som = 0;
+  int luminosidade = -1; // -1 = sensor nao ligado
+  int som = -1;
 } leitura;
 unsigned long ultimaLeituraMs = 0;
 unsigned long ultimoEnvioSensoresMs = 0;
@@ -179,7 +205,27 @@ void carregarConfiguracao() {
   senhaChaveiros = ouPadrao(config.senhaChaveiros, PADRAO_SENHA_CHAVEIROS);
   chaveDispositivo = ouPadrao(config.chave, PADRAO_CHAVE_DISPOSITIVO);
   chaveServidor = ouPadrao(config.chaveServidor, PADRAO_CHAVE_SERVIDOR);
-  sensoresLigados = config.sensores == 0 ? PADRAO_SENSORES : config.sensores == 1;
+  if (config.sensores & SENSORES_POR_BITS) sensoresAtivos = config.sensores & 0x1f;
+  else if (config.sensores == 2) sensoresAtivos = 0;
+  else sensoresAtivos = PADRAO_SENSORES; // 0 (padrao) ou 1 (ligados, formato antigo)
+  // DHT11 e termistor usam o mesmo pino: o DHT11 tem prioridade
+  if (sensoresAtivos & SENSOR_DHT11) sensoresAtivos &= ~SENSOR_TERMISTOR;
+  sensoresLigados = sensoresAtivos & (SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11 | SENSOR_TERMISTOR);
+}
+
+bool ativo(uint8_t sensor) { return sensoresAtivos & sensor; }
+
+String nomesSensores() {
+  String t;
+  const struct { uint8_t bit; const char* nome; } lista[] = {
+      {SENSOR_LDR, "LDR"}, {SENSOR_MICROFONE, "microfone"}, {SENSOR_DHT11, "DHT11"},
+      {SENSOR_TERMISTOR, "termistor"}, {SENSOR_BUZZER, "buzzer"}};
+  for (const auto& s : lista) {
+    if (!ativo(s.bit)) continue;
+    if (t.length()) t += ", ";
+    t += s.nome;
+  }
+  return t.length() ? t : "nenhum";
 }
 
 // O endereco de exemplo (SEU_TAILNET) nao e um servidor de verdade
@@ -276,25 +322,94 @@ void verificarConexoes() {
 // ==========================================
 // SENSORES
 // ==========================================
+// NTC pelo divisor, convertido pela equacao Beta; NAN se aberto ou em curto
+float lerTermistor() {
+  uint32_t somaMv = 0;
+  for (int i = 0; i < NTC_AMOSTRAS; i++) somaMv += analogReadMilliVolts(PINO_DHT);
+  const float mv = somaMv / static_cast<float>(NTC_AMOSTRAS);
+  if (mv < 30.0f || mv > NTC_VCC_MV - 30.0f) return NAN;
+  const float rNtc = NTC_R_FIXO * (NTC_VCC_MV - mv) / mv;
+  const float c = 1.0f / (1.0f / 298.15f + logf(rNtc / NTC_R0) / NTC_BETA) - 273.15f;
+  return (c > -20.0f && c < 80.0f) ? c : NAN;
+}
+
 void lerSensores() {
   if (!sensoresLigados || millis() - ultimaLeituraMs < INTERVALO_SENSORES_MS) return;
   ultimaLeituraMs = millis();
-  leitura.luminosidade = analogRead(PINO_LDR);
-  // Som: variacao pico a pico numa janela curta
-  int minimo = 4095, maximo = 0;
-  const unsigned long inicio = millis();
-  while (millis() - inicio < JANELA_MIC_MS) {
-    const int v = analogRead(PINO_MICROFONE);
-    minimo = min(minimo, v);
-    maximo = max(maximo, v);
+  if (ativo(SENSOR_LDR)) leitura.luminosidade = analogRead(PINO_LDR);
+  if (ativo(SENSOR_MICROFONE)) {
+    // Som: variacao pico a pico numa janela curta
+    int minimo = 4095, maximo = 0;
+    const unsigned long inicio = millis();
+    while (millis() - inicio < JANELA_MIC_MS) {
+      const int v = analogRead(PINO_MICROFONE);
+      minimo = min(minimo, v);
+      maximo = max(maximo, v);
+    }
+    leitura.som = maximo - minimo;
   }
-  leitura.som = maximo - minimo;
-  leitura.temperatura = dht.readTemperature();
-  leitura.umidade = dht.readHumidity();
+  if (ativo(SENSOR_DHT11)) {
+    leitura.temperatura = dht.readTemperature();
+    leitura.umidade = dht.readHumidity();
+  } else if (ativo(SENSOR_TERMISTOR)) {
+    leitura.temperatura = lerTermistor(); // o termistor nao mede umidade
+  }
   leitura.valida = true;
-  Serial.printf("[SENSORES] LDR %d | som %d | DHT11 ", leitura.luminosidade, leitura.som);
-  if (isnan(leitura.temperatura)) Serial.println("sem leitura");
-  else Serial.printf("%.1f C / %.1f %%\n", leitura.temperatura, leitura.umidade);
+  Serial.print("[SENSORES]");
+  if (ativo(SENSOR_LDR)) Serial.printf(" LDR %d |", leitura.luminosidade);
+  if (ativo(SENSOR_MICROFONE)) Serial.printf(" som %d |", leitura.som);
+  if (ativo(SENSOR_DHT11 | SENSOR_TERMISTOR)) {
+    Serial.print(ativo(SENSOR_DHT11) ? " DHT11 " : " termistor ");
+    if (isnan(leitura.temperatura)) Serial.print("sem leitura");
+    else Serial.printf("%.1f C", leitura.temperatura);
+    if (ativo(SENSOR_DHT11) && !isnan(leitura.umidade)) Serial.printf(" / %.1f %%", leitura.umidade);
+  }
+  Serial.println();
+}
+
+// ==========================================
+// BUZZER (passivo, GPIO25)
+// ==========================================
+bool buzzerPronto = false;
+int bipsRestantes = 0;      // meios-ciclos: liga, desliga, liga...
+unsigned long proximoBipMs = 0;
+bool buzzerTocando = false;
+
+void buzzerSaida(bool ligar) {
+  buzzerTocando = ligar;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWriteTone(PINO_BUZZER, ligar ? 2000 : 0);
+#else
+  ledcWriteTone(0, ligar ? 2000 : 0);
+#endif
+}
+
+void iniciarBuzzer() {
+  pinMode(PINO_BUZZER, OUTPUT);
+  digitalWrite(PINO_BUZZER, LOW);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  buzzerPronto = ledcAttach(PINO_BUZZER, 2000, 8);
+#else
+  buzzerPronto = ledcSetup(0, 2000, 8) > 0;
+  if (buzzerPronto) ledcAttachPin(PINO_BUZZER, 0);
+#endif
+  if (buzzerPronto) buzzerSaida(false);
+  else Serial.println("[BUZZER] Falha ao configurar o PWM do GPIO25.");
+}
+
+void tocarAviso() {
+  if (!buzzerPronto) return;
+  bipsRestantes = BIPS_AVISO * 2;
+  proximoBipMs = millis();
+}
+
+// Sem delay: o loop chama a cada volta e alterna liga/desliga
+void atualizarBuzzer() {
+  if (!buzzerPronto || bipsRestantes == 0 || millis() < proximoBipMs) return;
+  buzzerSaida(!buzzerTocando);
+  bipsRestantes--;
+  if (bipsRestantes == 0) buzzerSaida(false);
+  proximoBipMs = millis() + DURACAO_BIP_MS;
 }
 
 // ==========================================
@@ -323,6 +438,7 @@ void receberAviso() {
 // Ponto para implementar os avisos (buzzer, LED, display...)
 void tratarAviso(const String& texto) {
   Serial.printf("[AVISO] Servidor: %s\n", texto.c_str());
+  if (ativo(SENSOR_BUZZER)) tocarAviso();
 }
 
 // ==========================================
@@ -369,6 +485,7 @@ String textoJson(const String& texto) {
 }
 
 String numeroJson(float valor) { return isnan(valor) ? "null" : String(valor, 1); }
+String inteiroJson(int valor) { return valor < 0 ? "null" : String(valor); }
 
 // 2xx = aceito; 4xx = recusado, reenviar nao adianta
 bool concluido(int codigo) { return codigo >= 200 && codigo < 500; }
@@ -415,8 +532,8 @@ bool enviarSensores() {
              "\",\"mensagem\":\"Leitura dos sensores do setor.\",\"detalhes\":{\"esp32\":\"" + espId +
              "\",\"temperatura_c\":" + numeroJson(leitura.temperatura) +
              ",\"umidade_percentual\":" + numeroJson(leitura.umidade) +
-             ",\"luminosidade_adc\":" + String(leitura.luminosidade) +
-             ",\"som_variacao\":" + String(leitura.som) + "}}";
+             ",\"luminosidade_adc\":" + inteiroJson(leitura.luminosidade) +
+             ",\"som_variacao\":" + inteiroJson(leitura.som) + "}}";
   if (concluido(postarJson("/api/eventos", j))) ultimoEnvioSensoresMs = millis();
   return true;
 }
@@ -437,7 +554,7 @@ void enviarAoBackend() {
     // O servidor descobre aqui onde mandar os avisos (POST http://<ip>/aviso)
     String j = "{\"tipo\":\"esp32_online\",\"setor\":\"" + codigoLocal +
                "\",\"mensagem\":\"ESP32 conectado.\",\"detalhes\":{\"esp32\":\"" + espId + "\",\"ip\":\"" +
-               WiFi.localIP().toString() + "\"}}";
+               WiFi.localIP().toString() + "\",\"sensores\":\"" + nomesSensores() + "\"}}";
     if (concluido(postarJson("/api/eventos", j))) ipInformado = true;
     return;
   }
@@ -473,8 +590,9 @@ void mostrarEstado() {
     if (c.presente) t += codigoLocal + c.id + " RSSI " + String(c.rssi) + " " + c.nome + "\n";
   }
   if (sensoresLigados && leitura.valida) {
-    t += "Sensores: LDR " + String(leitura.luminosidade) + ", som " + String(leitura.som) + ", " +
-         numeroJson(leitura.temperatura) + " C, " + numeroJson(leitura.umidade) + " %\n";
+    t += "Sensores (" + nomesSensores() + "): LDR " + inteiroJson(leitura.luminosidade) + ", som " +
+         inteiroJson(leitura.som) + ", " + numeroJson(leitura.temperatura) + " C, " +
+         numeroJson(leitura.umidade) + " %\n";
   }
   servidor.send(200, "text/plain", t);
 }
@@ -485,13 +603,16 @@ void setup() {
   carregarConfiguracao();
   Serial.printf("\n=== ESP32 de setor AquiIoT %s ===\n", espId.c_str());
   Serial.printf("Rede: %s | Backend: %s | Sensores: %s\n", redeSta.c_str(), urlBackend.c_str(),
-                sensoresLigados ? "ligados" : "desligados");
+                nomesSensores().c_str());
   if (!backendConfigurado()) Serial.println("[CONFIG] Sem rede ou endereco do servidor (segredos.h ou aba Avancada): nada sera enviado ao banco.");
 
-  if (sensoresLigados) {
-    analogReadResolution(12);
-    dht.begin();
+  if (sensoresLigados) analogReadResolution(12);
+  if (ativo(SENSOR_DHT11)) dht.begin();
+  if (ativo(SENSOR_TERMISTOR)) {
+    pinMode(PINO_DHT, INPUT);
+    analogSetPinAttenuation(PINO_DHT, ADC_11db);
   }
+  if (ativo(SENSOR_BUZZER)) iniciarBuzzer();
 
   WiFi.onEvent(eventoWifi);
   WiFi.mode(backendConfigurado() ? WIFI_AP_STA : WIFI_AP);
@@ -536,6 +657,7 @@ void loop() {
 
   verificarConexoes();
   lerSensores();
+  atualizarBuzzer();
   enviarAoBackend();
   delay(2);
 }

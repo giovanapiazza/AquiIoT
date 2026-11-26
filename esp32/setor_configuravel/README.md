@@ -2,12 +2,29 @@
 
 Firmware do ESP32 de setor gravado pela interface, no botão **Adicionar
 setor**: cria a rede invisível dos chaveiros, conecta numa rede com acesso ao
-backend (HTTP ou HTTPS) e envia presenças, saídas, sensores (LDR 34, microfone
-35, DHT11 32) e o próprio IP no padrão PPSSAATTNN. Recebe avisos do servidor em
+backend (HTTP ou HTTPS) e envia presenças, saídas, sensores escolhidos na gravação e o próprio IP no padrão PPSSAATTNN. Recebe avisos do servidor em
 `POST /aviso` (`X-API-Key`), tratados em `tratarAviso()`.
 
 - **Básica**: planta, setor, área e número do ESP32 em listas (do cadastro de
-  `servidor/servidor/identificacao.js`) e os sensores. Rede, servidor, rede dos chaveiros
+  `servidor/servidor/identificacao.js`) e os sensores.
+
+## Sensores
+
+As ligações são fixas e o usuário marca na gravação quais estão ligados; o
+firmware só ativa esses (o mesmo `.bin` serve para qualquer combinação).
+Sensores desmarcados vão como `null` ao banco.
+
+| Sensor | Pino | Ligação |
+|---|---|---|
+| LDR | GPIO34 | 3V3 → LDR → GPIO34 → 10 kΩ → GND |
+| Microfone (KY-037/MAX4466) | GPIO35 | AO no GPIO35, VCC em 3V3, GND |
+| DHT11 | GPIO32 | DATA no GPIO32, VCC em 3V3, GND |
+| Termistor NTC 10 kΩ (B 3950) | GPIO32 | 3V3 → NTC → GPIO32 → 10 kΩ → GND (sem umidade) |
+| Buzzer passivo | GPIO25 | GPIO25 → 1 kΩ → buzzer + ; buzzer − no GND. Toca 3 bipes a cada aviso do servidor |
+
+DHT11 e termistor usam o mesmo pino: escolha um. No campo `sensores` da
+configuração vai `0x80` mais os bits `SENSOR_*` do `.ino`; os valores antigos
+(0, 1 e 2) continuam aceitos. Rede, servidor, rede dos chaveiros
   e chaves ficam com o padrão do `.bin`.
 - **Avançada**: tudo personalizável; campo vazio usa o padrão do `.bin`.
 

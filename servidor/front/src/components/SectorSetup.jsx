@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import {
   buildSectorConfig,
   bytes,
+  DEFAULT_SENSORS,
   loadSectorDefaults,
   loadSectorFirmware,
   SECTOR_CONFIG_ADDRESS,
   SECTOR_DEFAULTS,
+  sensorByte,
 } from '../services/serial'
 import { getIdentification, registerSector } from '../services/api'
 import { Check, FlashFooter, FlashTabs } from './FlashUI'
@@ -112,6 +114,37 @@ function Instructions() {
   )
 }
 
+// Sensores ligados neste ESP32. As ligações são fixas (ver
+// esp32/setor_configuravel/README.md); o firmware só ativa os marcados.
+function SensorPicker({ value, onChange }) {
+  const set = (name) => (v) => onChange({ ...value, [name]: v })
+  return (
+    <div className="field">
+      <span>Sensores ligados neste ESP32</span>
+      <Check checked={value.ldr} onChange={set('ldr')}>
+        LDR (luminosidade, GPIO34)
+      </Check>
+      <Check checked={value.microfone} onChange={set('microfone')}>
+        Microfone (som, GPIO35)
+      </Check>
+      <label className="field">
+        <span>Temperatura (GPIO32)</span>
+        <select
+          value={value.temperatura}
+          onChange={(e) => set('temperatura')(e.target.value)}
+        >
+          <option value="dht11">DHT11 (temperatura e umidade)</option>
+          <option value="termistor">Termistor NTC 10 kΩ (só temperatura)</option>
+          <option value="nenhum">Nenhum</option>
+        </select>
+      </label>
+      <Check checked={value.buzzer} onChange={set('buzzer')}>
+        Buzzer (GPIO25, toca nos avisos do servidor)
+      </Check>
+    </div>
+  )
+}
+
 function Select({ label, value, onChange, options }) {
   return (
     <label className="field">
@@ -131,7 +164,7 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
   const flasher = useFlasher()
   const [local, setLocal] = useState(SECTOR_DEFAULTS.local)
   const [numero, setNumero] = useState('01')
-  const [sensores, setSensores] = useState(true)
+  const [sensores, setSensores] = useState(DEFAULT_SENSORS)
   const [withFirmware, setWithFirmware] = useState(true)
   const [eraseAll, setEraseAll] = useState(false)
   const [pp, ss, aa] = local.match(/\d{2}/g)
@@ -165,7 +198,7 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
     flashSector(flasher, onSaved, {
       withFirmware,
       eraseAll,
-      config: { local, numero, sensores: sensores ? 1 : 2 },
+      config: { local, numero, sensores: sensorByte(sensores) },
       done: 'Área gravada.',
     })
   }
@@ -205,9 +238,7 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
             ))}
           </select>
         </label>
-        <Check checked={sensores} onChange={setSensores}>
-          Ler os sensores (LDR, microfone e DHT11) e enviar ao banco
-        </Check>
+        <SensorPicker value={sensores} onChange={setSensores} />
         <Check checked={withFirmware} onChange={setWithFirmware}>
           Gravar o firmware (desmarque para trocar só a área e o número)
         </Check>
@@ -243,7 +274,7 @@ function AdvancedTab({ defaults, onSaved }) {
     chave: '',
     chaveServidor: '',
   })
-  const [sensores, setSensores] = useState(true)
+  const [sensores, setSensores] = useState(DEFAULT_SENSORS)
   const [withFirmware, setWithFirmware] = useState(true)
   const [eraseAll, setEraseAll] = useState(false)
   const fallbacks = { ...SECTOR_DEFAULTS, ...defaults }
@@ -279,7 +310,7 @@ function AdvancedTab({ defaults, onSaved }) {
     flashSector(flasher, onSaved, {
       withFirmware,
       eraseAll,
-      config: { ...config, sensores: sensores ? 1 : 2 },
+      config: { ...config, sensores: sensorByte(sensores) },
       done: 'Área gravada com a configuração personalizada.',
     })
   }
@@ -317,9 +348,7 @@ function AdvancedTab({ defaults, onSaved }) {
           type: 'password',
           autoComplete: 'off',
         })}
-        <Check checked={sensores} onChange={setSensores}>
-          Ler os sensores e enviar ao banco
-        </Check>
+        <SensorPicker value={sensores} onChange={setSensores} />
         <Check checked={withFirmware} onChange={setWithFirmware}>
           Gravar o firmware
         </Check>

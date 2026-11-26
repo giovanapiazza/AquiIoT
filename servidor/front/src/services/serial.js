@@ -99,7 +99,7 @@ export const buildConfigSector = (values) =>
 // início da partição spiffs, que o firmware não usa como sistema de arquivos
 export const SECTOR_CONFIG_ADDRESS = 0x290000
 // struct ConfigSetor do .ino = 476 bytes, soma no byte 472.
-// sensores: 0 = padrão do .bin, 1 = ligados, 2 = desligados
+// sensores: 0x80 + bits de SENSOR_BITS (formato antigo: 0 = padrão, 1 = ligados, 2 = desligados)
 export const buildSectorConfig = (values) =>
   buildSector(
     {
@@ -121,6 +121,36 @@ export const buildSectorConfig = (values) =>
     },
     values,
   )
+
+// Bits SENSOR_* de setor_configuravel.ino. As ligações são fixas (LDR 34,
+// microfone 35, DHT11 ou termistor 32, buzzer 25); o firmware só ativa os marcados.
+export const SENSOR_BITS = {
+  ldr: 0x01,
+  microfone: 0x02,
+  dht11: 0x04,
+  termistor: 0x08,
+  buzzer: 0x10,
+}
+const SENSOR_BY_BITS = 0x80
+
+// {ldr, microfone, temperatura: 'nenhum' | 'dht11' | 'termistor', buzzer} -> byte
+export function sensorByte({ ldr, microfone, temperatura, buzzer }) {
+  let value = SENSOR_BY_BITS
+  if (ldr) value |= SENSOR_BITS.ldr
+  if (microfone) value |= SENSOR_BITS.microfone
+  if (temperatura === 'dht11') value |= SENSOR_BITS.dht11
+  if (temperatura === 'termistor') value |= SENSOR_BITS.termistor
+  if (buzzer) value |= SENSOR_BITS.buzzer
+  return value
+}
+
+// Mesmo conjunto do PADRAO_SENSORES do .ino
+export const DEFAULT_SENSORS = {
+  ldr: true,
+  microfone: true,
+  temperatura: 'dht11',
+  buzzer: false,
+}
 
 // PADRAO_* de setor_configuravel.ino; rede e servidor vêm de padroes.json,
 // gerado de segredos.h (a senha não sai do .bin)
