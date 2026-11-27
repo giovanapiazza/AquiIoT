@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus } from 'lucide-react'
+import { Pencil, Plus } from 'lucide-react'
 import { PageHeader } from '../components/Shell'
 import { DangerZone, Empty, Fields, Modal, Presence } from '../components/DataUI'
 import { deleteSector } from '../services/api'
@@ -7,12 +7,33 @@ import { VisitList } from '../components/Visits'
 import DeviceSheet from '../components/DeviceSheet'
 import { ago, eventDateTime, plural } from '../utils/format'
 import { groupByPath, place, personName } from '../utils/places'
-import { latestReadings, visits } from '../utils/events'
+import { visits } from '../utils/events'
+import { staleSince } from '../utils/sensors'
 import { useNow } from '../hooks/useNow'
+import { SensorSummary, SensorTiles } from '../components/SensorReadings'
+import SensorChart from '../components/SensorChart'
+import { AreaNamesForm } from '../components/NameEditor'
+
+// "ESP32 sem enviar dados há 12 min" quando os sensores param de chegar
+export function StaleNotice({ setor, minutes, now }) {
+  const stale = staleSince(setor, minutes, now)
+  if (!stale) return null
+  return (
+    <p className="stale-sensor" role="status">
+      {stale.last
+        ? `ESP32 sem enviar dados ${ago(stale.last, now)}`
+        : 'ESP32 ainda não enviou dados dos sensores'}
+    </p>
+  )
+}
 
 // Detalhes de uma área: quem está nela, sensores e movimentações
-function AreaSheet({ setor, reading, dispositivos, eventos, onSelect, onClose, onDeleted }) {
+function AreaSheet({ setor, setores, dispositivos, eventos, configuracoes, updated, onSelect, onClose, onDeleted, onRenamed }) {
+  const now = useNow()
   const { area, path } = place(setor.nome)
+  const [chart, setChart] = useState(null)
+  const [renaming, setRenaming] = useState(false)
+  const reading = setor.leitura
   const present = dispositivos.filter((d) => d.setor === setor.nome && d.status === 'online')
   const recent = useMemo(
     () =>
@@ -30,11 +51,20 @@ function AreaSheet({ setor, reading, dispositivos, eventos, onSelect, onClose, o
             setor.receptores?.length > 1 ? 'ESP32 da área' : 'ESP32',
             setor.receptores?.join(', '),
           ],
-          ['Temperatura', reading?.temperatura != null && `${reading.temperatura.toLocaleString('pt-BR')} °C`],
-          ['Umidade', reading?.umidade != null && `${reading.umidade}%`],
-          ['Leitura dos sensores', reading && eventDateTime(reading.data)],
+          ['Descrição', setor.descricao],
+          ['Sensores ligados', setor.sensores && (setor.sensores.join(', ') || 'nenhum')],
+          ['Última leitura', reading && `${ago(reading.data, now)} (${eventDateTime(reading.data)})`],
+          ['Último contato', setor.ultimoContato && ago(setor.ultimoContato, now)],
         ]}
       />
+      <button className="button sheet-edit" onClick={() => setRenaming(true)}>
+        <Pencil size={18} aria-hidden="true" />
+        Editar nomes e descrição
+      </button>
+      <h3 className="sheet-section">Sensores</h3>
+      <StaleNotice setor={setor} minutes={configuracoes.avisoSemDadosMin} now={now} />
+      <SensorTiles setor={setor} onOpen={setChart} />
+      <p className="hint">Clique em um sensor para ver o histórico das leituras.</p>
       <h3 className="sheet-section">Aqui agora</h3>
       {present.length ? (
         <ul className="plain-list">
@@ -65,15 +95,32 @@ function AreaSheet({ setor, reading, dispositivos, eventos, onSelect, onClose, o
           onDeleted()
         }}
       />
+      {chart && (
+        <SensorChart
+          setor={setor}
+          sensorId={chart}
+          setores={setores}
+          updated={updated}
+          onClose={() => setChart(null)}
+        />
+      )}
+      {renaming && (
+        <AreaNamesForm
+          setor={setor}
+          onClose={(saved) => {
+            setRenaming(false)
+            if (saved) onRenamed()
+          }}
+        />
+      )}
     </Modal>
   )
 }
 
-export default function Sectors({ setores, dispositivos, eventos, leituras, onAdd, refresh }) {
+export default function Sectors({ setores, dispositivos, eventos, configuracoes, updated, onAdd, refresh }) {
   const now = useNow()
   const [selected, setSelected] = useState(null)
   const [device, setDevice] = useState(null)
-  const readings = useMemo(() => latestReadings(leituras), [leituras])
   const setor = selected && setores.find((s) => s.id === selected)
   const deviceData = device && dispositivos.find((d) => d.id === device)
 
@@ -106,7 +153,6 @@ export default function Sectors({ setores, dispositivos, eventos, leituras, onAd
                 const count = dispositivos.filter(
                   (d) => d.setor === s.nome && d.status === 'online',
                 ).length
-                const reading = readings.get(s.nome)
                 return (
                   <li key={s.id}>
                     <button className="area-row" onClick={() => setSelected(s.id)}>
@@ -122,15 +168,14 @@ export default function Sectors({ setores, dispositivos, eventos, leituras, onAd
                         <strong>{count}</strong> {count === 1 ? 'pessoa' : 'pessoas'}
                       </span>
                       <span className="area-row-stat">
-                        {reading?.temperatura != null ? (
-                          <>
-                            <strong>{reading.temperatura.toLocaleString('pt-BR')} °C</strong>
-                            {reading.umidade != null && `, ${reading.umidade}%`}
-                            <span className="sub">{ago(reading.data, now)}</span>
-                          </>
+                        {s.leitura ? (
+                          <span className="sensor-chips">
+                            <SensorSummary setor={s} now={now} />
+                          </span>
                         ) : (
                           <span className="hint">Sem leitura de sensores</span>
                         )}
+                        <StaleNotice setor={s} minutes={configuracoes.avisoSemDadosMin} now={now} />
                       </span>
                     </button>
                   </li>
@@ -144,9 +189,12 @@ export default function Sectors({ setores, dispositivos, eventos, leituras, onAd
       {setor && (
         <AreaSheet
           setor={setor}
-          reading={readings.get(setor.nome)}
+          setores={setores}
           dispositivos={dispositivos}
           eventos={eventos}
+          configuracoes={configuracoes}
+          updated={updated}
+          onRenamed={refresh}
           onSelect={setDevice}
           onClose={() => setSelected(null)}
           onDeleted={() => {
@@ -158,6 +206,7 @@ export default function Sectors({ setores, dispositivos, eventos, leituras, onAd
       {deviceData && (
         <DeviceSheet
           device={deviceData}
+          onRenamed={refresh}
           eventos={eventos}
           onClose={() => setDevice(null)}
           onDeleted={() => {

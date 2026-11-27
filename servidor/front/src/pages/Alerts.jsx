@@ -32,12 +32,13 @@ const EMPTY_RULE = {
   ativa: true,
 }
 
-// Criar ou editar uma regra: "Temperatura acima de 30 °C na Ala B"
-function RuleForm({ rule, setores, onSaved, onClose }) {
+// Criar ou editar uma regra: "Temperatura acima de 30 °C na Ala B".
+// `initial` preenche uma regra nova (ex.: aberta pelo gráfico de um sensor)
+export function RuleForm({ rule, initial, setores, onSaved, onClose }) {
   const [form, setForm] = useState(() =>
     rule
       ? { ...rule, limite: String(rule.limite), setorId: rule.setorId ?? '', descricao: rule.descricao ?? '' }
-      : EMPTY_RULE,
+      : { ...EMPTY_RULE, ...initial },
   )
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)

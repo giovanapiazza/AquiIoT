@@ -3,7 +3,7 @@ import { Search as SearchIcon, Trash2, X } from 'lucide-react'
 import { signalLevel, signalWord } from '../utils/format'
 
 // Janela modal. `side` abre como painel lateral (detalhes de um item).
-export function Modal({ title, subtitle, children, onClose, side = false }) {
+export function Modal({ title, subtitle, children, onClose, side = false, wide = false }) {
   const ref = useRef(null)
   useEffect(() => {
     const previous = document.activeElement
@@ -17,11 +17,12 @@ export function Modal({ title, subtitle, children, onClose, side = false }) {
   return (
     <dialog
       ref={ref}
-      className={side ? 'dialog dialog-side' : 'dialog'}
+      className={side ? 'dialog dialog-side' : wide ? 'dialog dialog-wide' : 'dialog'}
       onCancel={(e) => {
-        // Quem fecha é o React (desmontando); assim o onClose pode recusar
+        // Quem fecha é o React (desmontando); assim o onClose pode recusar.
+        // Janela aberta sobre outra: o Esc fecha só a de cima
         e.preventDefault()
-        onClose()
+        if (e.target === e.currentTarget) onClose()
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()

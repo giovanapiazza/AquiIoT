@@ -1,7 +1,6 @@
 const express = require('express')
 const cors = require('cors')
 const { HttpError, queryFilters } = require('./validation')
-const { plantas, tipos } = require('./identificacao')
 
 function numericId(value, name) {
   if (!/^\d{1,15}$/.test(value)) throw new HttpError(400, `Identificador de ${name} inválido.`)
@@ -18,12 +17,39 @@ function createApp(repository) {
   })
   app.get('/', (req, res) => res.json({ mensagem: 'API AquiIoT funcionando' }))
   // Cadastro central de nomes do padrão PPSSAATTNN, para as listas da interface
-  app.get('/api/identificacao', (req, res) => res.json({ plantas, tipos }))
+  app.get('/api/identificacao', (req, res) => res.json(repository.catalog()))
+  // Troca o nome de uma planta (PP), setor (PPSS) ou área (PPSSAA); nome null
+  // volta ao do cadastro central
+  app.put('/api/identificacao/:codigo', (req, res) => res.json(repository.setLocalName(req.params.codigo, req.body)))
+  app.get('/api/configuracoes', (req, res) => res.json(repository.getSettings()))
+  app.put('/api/configuracoes', (req, res) => {
+    const settings = repository.updateSettings(req.body)
+    // Uma retenção menor vale na hora
+    res.json({ ...settings, ...repository.pruneReadings() })
+  })
   app.get('/api/dispositivos', (req, res) => res.json(repository.listDevices()))
   app.get('/api/setores', (req, res) => res.json(repository.listSectors()))
   app.post('/api/setores', (req, res) => {
     const { setor, criado } = repository.createSector(req.body)
     res.status(criado ? 201 : 200).json(setor)
+  })
+  app.put('/api/setores/:id', (req, res) => res.json(repository.updateSector(numericId(req.params.id, 'setor'), req.body)))
+  // Histórico de um sensor da área, agrupado para gráfico
+  app.get('/api/setores/:id/leituras', (req, res) => {
+    const { inicio, fim } = queryFilters({ inicio: req.query.inicio, fim: req.query.fim })
+    const pontos = req.query.pontos === undefined ? 120 : /^\d{1,4}$/.test(req.query.pontos) ? Number(req.query.pontos) : NaN
+    res.json(repository.sectorHistory(numericId(req.params.id, 'setor'), req.query.sensor, { inicio, fim }, pontos))
+  })
+  // Leituras brutas do período em CSV (separador ;, padrão do Excel em português)
+  app.get('/api/setores/:id/leituras.csv', (req, res) => {
+    const { inicio, fim } = queryFilters({ inicio: req.query.inicio, fim: req.query.fim })
+    const { setor, leituras } = repository.sectorReadings(numericId(req.params.id, 'setor'), { inicio, fim })
+    const cell = value => value === null || value === undefined ? '' : typeof value === 'number' ? String(value).replace('.', ',') : `"${String(value).replaceAll('"', '""')}"`
+    const local = value => new Date(value).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+    const lines = [['data_utc', 'data_local', 'esp32', 'temperatura_c', 'umidade_percentual', 'luminosidade_adc', 'som_variacao'].join(';'),
+      ...leituras.map(l => [l.data, local(l.data), l.esp32, l.temperatura, l.umidade, l.luminosidade_adc, l.som].map(cell).join(';'))]
+    const file = `leituras-${setor.normalize('NFD').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase()}.csv`
+    res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${file}"`).send('\ufeff' + lines.join('\r\n') + '\r\n')
   })
   app.delete('/api/setores/:id', (req, res) => res.json(repository.deleteSector(numericId(req.params.id, 'setor'))))
   // Alertas: regras por limite de sensor e os alertas que elas geram

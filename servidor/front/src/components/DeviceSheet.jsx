@@ -1,4 +1,6 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
+import { Pencil } from 'lucide-react'
+import { DeviceNameForm } from './NameEditor'
 import { DangerZone, Fields, Modal, Presence, SignalBars, Empty } from './DataUI'
 import { deleteDevice } from '../services/api'
 import { VisitList } from './Visits'
@@ -9,8 +11,9 @@ import { useNow } from '../hooks/useNow'
 
 // Painel lateral com tudo sobre um chaveiro: onde está e por onde passou
 // `onDeleted` é chamado depois de excluir; sem ele, o botão não aparece
-export default function DeviceSheet({ device, eventos, onClose, onDeleted }) {
+export default function DeviceSheet({ device, eventos, onClose, onDeleted, onRenamed }) {
   const now = useNow()
+  const [renaming, setRenaming] = useState(false)
   const online = device.status === 'online'
   const where = device.setor ? place(device.setor) : null
   const recent = useMemo(
@@ -51,6 +54,12 @@ export default function DeviceSheet({ device, eventos, onClose, onDeleted }) {
           ['Código completo', device.codigo],
         ]}
       />
+      {onRenamed && (
+        <button className="button sheet-edit" onClick={() => setRenaming(true)}>
+          <Pencil size={18} aria-hidden="true" />
+          Editar nome
+        </button>
+      )}
       <h3 className="sheet-section">Por onde passou</h3>
       {recent.length ? (
         <VisitList visits={recent} devices={[device]} showPerson={false} withDate />
@@ -67,6 +76,15 @@ export default function DeviceSheet({ device, eventos, onClose, onDeleted }) {
           onConfirm={async () => {
             await deleteDevice(device.id)
             onDeleted()
+          }}
+        />
+      )}
+      {renaming && (
+        <DeviceNameForm
+          device={device}
+          onClose={(saved) => {
+            setRenaming(false)
+            if (saved) onRenamed()
           }}
         />
       )}

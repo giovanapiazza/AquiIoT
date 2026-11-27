@@ -86,3 +86,40 @@ export const updateAlertRule = (id, rule) =>
 export const deleteAlertRule = (id) => send('DELETE', `alertas/regras/${id}`)
 export const acknowledgeAlert = (id) =>
   send('POST', `alertas/${id}/reconhecer`)
+
+// JSON que não é lista (ajustes, histórico)
+export async function getJson(path, signal) {
+  const response = await fetch(`${API_URL}/api/${path}`, {
+    signal: signal || AbortSignal.timeout(8000),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.erro || `HTTP ${response.status}`)
+  return data
+}
+
+// Nomes de planta (PP), setor (PPSS) ou área (PPSSAA); null volta ao padrão
+export const setLocalName = (codigo, nome) =>
+  send('PUT', `identificacao/${codigo}`, { nome })
+// Nome (só áreas sem código) e descrição da área
+export const updateSector = (id, changes) => send('PUT', `setores/${id}`, changes)
+
+// Histórico de um sensor da área, agrupado em até `pontos` intervalos
+export const getSectorHistory = (id, sensor, inicio, fim, pontos, signal) =>
+  getJson(
+    `setores/${id}/leituras?${new URLSearchParams({
+      sensor,
+      inicio: inicio.toISOString(),
+      fim: fim.toISOString(),
+      pontos: String(pontos),
+    })}`,
+    signal,
+  )
+export const sectorCsvUrl = (id, inicio, fim) =>
+  `${API_URL}/api/setores/${id}/leituras.csv?${new URLSearchParams({
+    inicio: inicio.toISOString(),
+    fim: fim.toISOString(),
+  })}`
+
+// Ajustes guardados no servidor (valem para todos os navegadores)
+export const getSettings = (signal) => getJson('configuracoes', signal)
+export const updateSettings = (changes) => send('PUT', 'configuracoes', changes)

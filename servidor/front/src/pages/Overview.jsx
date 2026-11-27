@@ -5,7 +5,9 @@ import { VisitList } from '../components/Visits'
 import DeviceSheet from '../components/DeviceSheet'
 import { ago, plural } from '../utils/format'
 import { groupByPath, place, personName, areaName } from '../utils/places'
-import { latestReadings, visits } from '../utils/events'
+import { visits } from '../utils/events'
+import { SensorSummary } from '../components/SensorReadings'
+import { StaleNotice } from './Sectors'
 import { alertSource, condition, formatValue, sensorName, unseen } from '../utils/alerts'
 import { useNow } from '../hooks/useNow'
 
@@ -33,7 +35,7 @@ function Tag({ device, match, onSelect }) {
   )
 }
 
-function AreaPanel({ nome, setor, devices, alerts, matches, onSelect, now }) {
+function AreaPanel({ nome, setor, devices, alerts, matches, onSelect, now, staleMinutes }) {
   const { area } = place(nome)
   const reading = setor?.leitura
   return (
@@ -61,10 +63,10 @@ function AreaPanel({ nome, setor, devices, alerts, matches, onSelect, now }) {
           {sensorName(a.sensor)} {formatValue(a.sensor, a.valorAtual)} ({condition(a)})
         </p>
       ))}
+      {setor && <StaleNotice setor={setor} minutes={staleMinutes} now={now} />}
       {reading && (
         <p className="area-reading" title={`Leitura ${ago(reading.data, now)}`}>
-          {reading.temperatura != null && `${reading.temperatura.toLocaleString('pt-BR')} °C`}
-          {reading.umidade != null && <span>{reading.umidade}% de umidade</span>}
+          <SensorSummary setor={setor} now={now} withTime={false} />
         </p>
       )}
     </section>
@@ -96,7 +98,7 @@ function AlertBanner({ alertas, dispositivos }) {
   )
 }
 
-export default function Overview({ dispositivos, setores, eventos, leituras, alertas, refresh }) {
+export default function Overview({ dispositivos, setores, eventos, alertas, configuracoes, refresh }) {
   const now = useNow()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(null)
@@ -104,13 +106,11 @@ export default function Overview({ dispositivos, setores, eventos, leituras, ale
   const away = dispositivos
     .filter((d) => !present.includes(d))
     .toSorted((a, b) => (Date.parse(b.data) || 0) - (Date.parse(a.data) || 0))
-  // Recalculados só quando chegam dados novos, não a cada segundo do relógio
-  const readings = useMemo(() => latestReadings(leituras), [leituras])
 
   // Áreas cadastradas e também as que só aparecem nas detecções
   const known = new Set(setores.map((s) => s.nome))
   const areas = [
-    ...setores.map((s) => ({ ...s, leitura: readings.get(s.nome) })),
+    ...setores,
     ...[...new Set(present.map((d) => d.setor))]
       .filter((nome) => !known.has(nome))
       .map((nome) => ({ id: nome, nome })),
@@ -187,6 +187,7 @@ export default function Overview({ dispositivos, setores, eventos, leituras, ale
                       matches={matches}
                       onSelect={setSelected}
                       now={now}
+                      staleMinutes={configuracoes.avisoSemDadosMin}
                     />
                   ))}
                 </div>
@@ -243,6 +244,7 @@ export default function Overview({ dispositivos, setores, eventos, leituras, ale
       {device && (
         <DeviceSheet
           device={device}
+          onRenamed={refresh}
           eventos={eventos}
           onClose={() => setSelected(null)}
           onDeleted={() => {

@@ -10,6 +10,16 @@ try {
   repository = createRepository(db, { offlineAfterMs: Number(process.env.OFFLINE_AFTER_MS || 120000) })
 } catch (error) { db.close(); throw error }
 const app = createApp(repository)
+// Retenção das leituras dos sensores (Ajustes): roda ao iniciar e a cada 6 h
+function prune() {
+  try {
+    const { apagadas } = repository.pruneReadings()
+    if (apagadas) console.log(`Retenção: ${apagadas} leituras antigas apagadas.`)
+  } catch (error) { console.error('Não foi possível aplicar a retenção:', error.message) }
+}
+prune()
+const pruneTimer = setInterval(prune, 6 * 60 * 60 * 1000)
+pruneTimer.unref()
 const server = app.listen(port, process.env.HOST || '0.0.0.0', () => {
   console.log(`Servidor AquiIoT rodando na porta ${port}, com persistência SQLite.`)
 })
@@ -18,6 +28,7 @@ let stopping = false
 function shutdown() {
   if (stopping) return
   stopping = true
+  clearInterval(pruneTimer)
   server.close(() => { db.close() })
 }
 process.on('SIGINT', shutdown)

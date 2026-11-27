@@ -62,17 +62,3 @@ export function visits(eventos) {
   }
   return result.reverse()
 }
-
-// Última leitura de sensores de cada área, pelo nome da área
-export function latestReadings(leituras) {
-  const result = new Map()
-  for (const e of leituras) {
-    if (!e.setor || result.has(e.setor) || !e.detalhes) continue
-    result.set(e.setor, {
-      data: e.data,
-      temperatura: e.detalhes.temperatura_c ?? null,
-      umidade: e.detalhes.umidade_percentual ?? null,
-    })
-  }
-  return result
-}

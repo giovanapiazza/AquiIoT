@@ -9,7 +9,8 @@ import {
   SECTOR_DEFAULTS,
   sensorByte,
 } from '../services/serial'
-import { getIdentification, registerSector } from '../services/api'
+import { getIdentification, registerSector, setLocalName } from '../services/api'
+import { pickerFromHardware } from '../utils/sensors'
 import { Check, FlashFooter, FlashTabs } from './FlashUI'
 import { useFlasher } from '../hooks/useFlasher'
 
@@ -200,7 +201,7 @@ function Select({ label, value, onChange, options }) {
   )
 }
 
-function BasicTab({ setores, catalog, defaults, onSaved }) {
+function BasicTab({ setores, catalog, onCatalog, defaults, onSaved }) {
   const flasher = useFlasher()
   const [local, setLocal] = useState(SECTOR_DEFAULTS.local)
   const [numero, setNumero] = useState('01')
@@ -213,6 +214,27 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
   const setoresPlanta = plantas[pp]?.setores || {}
   const areas = setoresPlanta[ss]?.areas || {}
   const used = usedNumbers(setores, local)
+  // Nomes digitados aqui, por código (PP, PPSS, PPSSAA); salvos ao gravar
+  const [edited, setEdited] = useState({})
+  const names = [
+    [pp, 'Nome da planta', plantas[pp]?.nome ?? `Planta ${pp}`],
+    [pp + ss, 'Nome do setor', setoresPlanta[ss]?.nome ?? `Setor ${ss}`],
+    [local, 'Nome da área', areas[aa] ?? `Área ${aa}`],
+  ]
+  // Sensores que o ESP32 desta área informou da última vez que conectou
+  const previous = setores.find((s) => s.codigo === local)?.sensores
+
+  async function saveNames() {
+    let latest = null
+    for (const [code, , fallback] of names) {
+      const value = edited[code]?.trim()
+      if (value && value !== fallback) latest = await setLocalName(code, value)
+    }
+    if (latest) {
+      onCatalog(latest)
+      setEdited({})
+    }
+  }
 
   // Listas do cadastro central; códigos sem nome aparecem numerados
   const options = (named, prefix, count) =>
@@ -225,8 +247,11 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
           : (named[code]?.nome ?? `${prefix} ${code}`),
       ])
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault()
+    for (const [code, label] of names)
+      if (edited[code] !== undefined && !edited[code].trim())
+        return flasher.fail(`Informe o ${label.toLowerCase()}.`)
     if (!defaults.rede || !defaults.url)
       return flasher.fail(
         'O firmware não tem rede ou servidor padrão. Use a aba Avançada ou preencha esp32/setor_configuravel/segredos.h e rode scripts/gerar_firmwares.sh.',
@@ -235,6 +260,12 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
       return flasher.fail(
         `${serverUrlProblem(defaults.url)} Corrija esp32/setor_configuravel/segredos.h e rode scripts/gerar_firmwares.sh, ou use a aba Avançada.`,
       )
+    // Os nomes vão ao servidor antes: a área já é cadastrada com eles
+    try {
+      await saveNames()
+    } catch (error) {
+      return flasher.fail(`Não foi possível salvar os nomes: ${error.message}`)
+    }
     // Só área, número e sensores: redes, chaves e servidor ficam com o padrão
     flashSector(flasher, onSaved, {
       withFirmware,
@@ -271,6 +302,21 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
           onChange={(v) => setLocal(pp + ss + v)}
           options={options(areas, 'Área', 20)}
         />
+        <div className="field names-fields">
+          <span>Nomes (aparecem no painel; mudar o da planta ou do setor vale para todas as áreas dele)</span>
+          {names.map(([code, label, fallback]) => (
+            <label key={code} className="field">
+              <span className="visually-hidden">{label}</span>
+              <input
+                aria-label={label}
+                value={edited[code] ?? fallback}
+                onChange={(e) => setEdited((v) => ({ ...v, [code]: e.target.value }))}
+                maxLength={60}
+                placeholder={label}
+              />
+            </label>
+          ))}
+        </div>
         <label className="field">
           <span>Número do ESP32 na área (NN)</span>
           <select value={numero} onChange={(e) => setNumero(e.target.value)}>
@@ -285,6 +331,19 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
           </select>
         </label>
         <SensorPicker value={sensores} onChange={setSensores} />
+        {previous && (
+          <p className="hint previous-sensors">
+            Da última vez, o ESP32 desta área informou:{' '}
+            <strong>{previous.length ? previous.join(', ') : 'nenhum sensor'}</strong>.{' '}
+            <button
+              type="button"
+              className="link"
+              onClick={() => setSensores(pickerFromHardware(previous))}
+            >
+              Usar estes
+            </button>
+          </p>
+        )}
         <RangePicker value={alcance} onChange={setAlcance} />
         <Check checked={withFirmware} onChange={setWithFirmware}>
           Gravar o firmware (desmarque para trocar só a área e o número)
@@ -434,6 +493,7 @@ export default function SectorSetup({ setores, onSaved }) {
         <BasicTab
           setores={setores}
           catalog={catalog}
+          onCatalog={setCatalog}
           defaults={defaults}
           onSaved={onSaved}
         />

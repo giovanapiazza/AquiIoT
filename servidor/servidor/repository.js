@@ -1,5 +1,5 @@
 const { HttpError, text, number, sensors } = require('./validation')
-const { decode, nomeLocal, tipos } = require('./identificacao')
+const { decode, nomeLocal, tipos, plantas } = require('./identificacao')
 
 // Sensores que aceitam regra de alerta. Áreas (ESP32) mandam temperatura,
 // umidade, LDR e som; chaveiros mandam temperatura e luminosidade em lux.
@@ -10,11 +10,19 @@ const SENSORES = {
   luminosidade_adc: { nome: 'Luminosidade (LDR)', unidade: '' },
   som: { nome: 'Som', unidade: '' },
 }
+// Campo de cada sensor nos detalhes de um evento leitura_setor (ESP32 da área)
+const CAMPOS_SETOR = { temperatura: 'temperatura_c', umidade: 'umidade_percentual', luminosidade_adc: 'luminosidade_adc', som: 'som_variacao' }
 // Valores de um evento leitura_setor (detalhes enviados pelo ESP32 da área)
 function sectorValues(detalhes) {
-  return { temperatura: detalhes.temperatura_c, umidade: detalhes.umidade_percentual, luminosidade_adc: detalhes.luminosidade_adc, som: detalhes.som_variacao }
+  return Object.fromEntries(Object.entries(CAMPOS_SETOR).map(([sensor, campo]) => [sensor, typeof detalhes?.[campo] === 'number' ? detalhes[campo] : null]))
 }
-const RESERVED_EVENTS = ['deteccao', 'movimentacao', 'leitura_ambiental', 'cadastro', 'saida', 'alerta_sensor', 'alerta_resolvido', 'exclusao']
+// Ajustes do servidor e seus limites
+const CONFIGURACOES = {
+  retencaoDias: { padrao: 0, min: 0, max: 3650 }, // 0: guarda para sempre
+  avisoSemDadosMin: { padrao: 5, min: 1, max: 1440 },
+}
+const DAY_MS = 86400000
+const RESERVED_EVENTS = ['deteccao', 'movimentacao', 'leitura_ambiental', 'cadastro', 'saida', 'alerta_sensor', 'alerta_resolvido', 'exclusao', 'renomeacao']
 
 const iso = value => value == null ? null : new Date(value).toISOString()
 const time = value => value == null ? null : new Date(value).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour12: false })
@@ -34,7 +42,7 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
   function ensureArea(info, now) {
     const existing = getSectorByCode(info.local)
     if (existing) return existing
-    const nome = nomeLocal(info)
+    const nome = nomeLocal(named(info))
     db.prepare('INSERT INTO setores (nome, codigo, criado_em) VALUES (?, ?, ?) ON CONFLICT(nome) DO UPDATE SET codigo = excluded.codigo WHERE codigo IS NULL').run(nome, info.local, now)
     const sector = getSector(nome)
     if (sector.codigo !== info.local) throw new HttpError(409, `O setor ${nome} já está associado a outro código.`)
@@ -49,7 +57,21 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
   // Setor com seus receptores (ESP32); `esp32` é o primeiro, para clientes antigos
   function sectorView(row) {
     const receptores = db.prepare('SELECT id FROM receptores WHERE setor_id = ? ORDER BY criado_em, id').all(row.id).map(r => r.id)
-    return { id: row.id, nome: row.nome, codigo: row.codigo, esp32: receptores[0] ?? null, receptores, descricao: row.descricao }
+    return { id: row.id, nome: row.nome, codigo: row.codigo, esp32: receptores[0] ?? null, receptores, descricao: row.descricao, ...sectorStatus(row.id) }
+  }
+  // Última leitura dos sensores, sensores ligados (informados pelo ESP32 ao
+  // conectar) e último contato de qualquer ESP32 da área
+  function sectorStatus(id) {
+    const reading = db.prepare("SELECT detalhes, registrado_em FROM eventos WHERE tipo = 'leitura_setor' AND setor_id = ? ORDER BY registrado_em DESC, id DESC LIMIT 1").get(id)
+    const online = db.prepare("SELECT detalhes, registrado_em FROM eventos WHERE tipo = 'esp32_online' AND setor_id = ? ORDER BY registrado_em DESC, id DESC LIMIT 1").get(id)
+    const contact = db.prepare('SELECT max(registrado_em) AS data FROM eventos WHERE setor_id = ? AND tipo IN (\'leitura_setor\', \'esp32_online\', \'deteccao\', \'movimentacao\', \'saida\')').get(id)
+    const detalhes = reading?.detalhes ? JSON.parse(reading.detalhes) : null
+    const sensores = online?.detalhes ? JSON.parse(online.detalhes).sensores : undefined
+    return {
+      leitura: reading ? { data: iso(reading.registrado_em), esp32: detalhes?.esp32 ?? null, ...sectorValues(detalhes) } : null,
+      sensores: typeof sensores === 'string' ? sensores.split(',').map(item => item.trim()).filter(item => item && item !== 'nenhum') : null,
+      ultimoContato: iso(contact?.data ?? null),
+    }
   }
   function listSectors() { return db.prepare('SELECT * FROM setores ORDER BY id').all().map(sectorView) }
   function getSectorByCode(codigo) { return db.prepare('SELECT * FROM setores WHERE codigo = ?').get(codigo) }
@@ -57,7 +79,7 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
     // `codigo` (PPSSAA) identifica a área; sem `nome`, usa o nome do cadastro central
     const codigo = input.codigo === undefined || input.codigo === null ? null : input.codigo
     if (codigo !== null && (typeof codigo !== 'string' || !/^\d{6}$/.test(codigo))) throw new HttpError(400, 'Código do setor deve ter 6 dígitos (PPSSAA).')
-    const nome = codigo !== null && input.nome === undefined ? getSectorByCode(codigo)?.nome ?? nomeLocal(decode(`${codigo}0000`)) : text(input.nome, 'Nome')
+    const nome = codigo !== null && input.nome === undefined ? getSectorByCode(codigo)?.nome ?? nomeLocal(named(decode(`${codigo}0000`))) : text(input.nome, 'Nome')
     const esp32 = text(input.esp32, 'ESP32', { optional: true })
     const descricao = text(input.descricao, 'Descrição', { optional: true, max: 1000 })
     // Configura também setores descobertos previamente por uma detecção real.
@@ -117,7 +139,7 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
     const readings = sensors(input)
     return transaction(() => {
       const now = clock()
-      db.prepare('INSERT INTO dispositivos (id, nome, criado_em) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET nome = coalesce(excluded.nome, nome)').run(dispositivo, nome, now)
+      db.prepare('INSERT INTO dispositivos (id, nome, criado_em) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET nome = CASE WHEN nome_manual = 1 THEN nome ELSE coalesce(excluded.nome, nome) END').run(dispositivo, nome, now)
       const destination = info ? ensureArea(info, now) : ensureSector(setorNome, now)
       // ESP32 ainda desconhecido vira receptor da área onde detectou
       if (esp32 && !db.prepare('SELECT id FROM receptores WHERE id = ?').get(esp32)) db.prepare('INSERT INTO receptores (id, setor_id, criado_em) VALUES (?, ?, ?)').run(esp32, destination.id, now)
@@ -140,7 +162,7 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
     return transaction(() => {
       const now = clock()
       const previous = db.prepare('SELECT nome FROM dispositivos WHERE id = ?').get(dispositivo)
-      db.prepare('INSERT INTO dispositivos (id, nome, criado_em) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET nome = excluded.nome').run(dispositivo, nome, now)
+      db.prepare('INSERT INTO dispositivos (id, nome, nome_manual, criado_em) VALUES (?, ?, 1, ?) ON CONFLICT(id) DO UPDATE SET nome = excluded.nome, nome_manual = 1').run(dispositivo, nome, now)
       insertEvent({ tipo: 'cadastro', mensagem: previous ? `Dispositivo associado a ${nome} (antes: ${previous.nome ?? 'sem nome'}).` : `Dispositivo cadastrado para ${nome}.`, dispositivo }, now)
       return getDevice(dispositivo)
     })
@@ -363,6 +385,152 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
       return { id, excluido: true, ...counts }
     })
   }
-  return { listSectors, createSector, deleteSector, deleteDevice, listAlertRules, createAlertRule, updateAlertRule, deleteAlertRule, listAlerts, acknowledgeAlert, listDevices: deviceRows, getDevice, saveDevice, recordLocation, recordDeparture, recordReading, recordEvent, listLocations, listEvents, listReadings, latestReadings }
+
+  // ------------------------------------------------------------------ nomes
+  // Nomes do cadastro central com as trocas feitas pela interface
+  function overrides() { return new Map(db.prepare('SELECT codigo, nome FROM nomes_locais').all().map(row => [row.codigo, row.nome])) }
+  function named(info, names = overrides()) {
+    if (!info) return info
+    const [pp, ss] = info.local.match(/\d{2}/g)
+    return { ...info, planta: names.get(pp) ?? info.planta, setor: names.get(pp + ss) ?? info.setor, area: names.get(info.local) ?? info.area }
+  }
+  function catalog() {
+    const result = structuredClone(plantas)
+    for (const [codigo, nome] of [...overrides()].sort(([a], [b]) => a.length - b.length || a.localeCompare(b))) {
+      const [pp, ss, aa] = codigo.match(/\d{2}/g)
+      const planta = result[pp] ??= { nome: `Planta ${pp}`, setores: {} }
+      if (!ss) { planta.nome = nome; continue }
+      const setor = planta.setores[ss] ??= { nome: `Setor ${ss}` }
+      if (!aa) { setor.nome = nome; continue }
+      setor.areas = { ...setor.areas, [aa]: nome }
+    }
+    // Áreas já cadastradas no banco também aparecem nas listas da gravação
+    for (const { codigo } of db.prepare('SELECT codigo FROM setores WHERE codigo IS NOT NULL').all()) {
+      const info = named(decode(`${codigo}0000`))
+      const [pp, ss, aa] = codigo.match(/\d{2}/g)
+      const planta = result[pp] ??= { nome: info.planta, setores: {} }
+      const setor = planta.setores[ss] ??= { nome: info.setor }
+      if (!setor.areas?.[aa]) setor.areas = { ...setor.areas, [aa]: info.area }
+    }
+    return { plantas: result, tipos }
+  }
+  function localCode(codigo) {
+    if (typeof codigo !== 'string' || !/^(\d{2}){1,3}$/.test(codigo)) throw new HttpError(400, 'Código deve ter 2 (planta), 4 (setor) ou 6 dígitos (área).')
+    return codigo
+  }
+  // Recalcula "Planta · Setor · Área" das áreas sob o código trocado
+  function renameAreas(prefix, now) {
+    const names = overrides()
+    for (const sector of db.prepare("SELECT id, nome, codigo FROM setores WHERE codigo IS NOT NULL AND substr(codigo, 1, ?) = ?").all(prefix.length, prefix)) {
+      const nome = nomeLocal(named(decode(`${sector.codigo}0000`), names))
+      if (nome === sector.nome) continue
+      const other = getSector(nome)
+      if (other && other.id !== sector.id) throw new HttpError(409, `Já existe uma área chamada ${nome}.`)
+      db.prepare('UPDATE setores SET nome = ? WHERE id = ?').run(nome, sector.id)
+      insertEvent({ tipo: 'renomeacao', mensagem: `Área ${sector.nome} renomeada para ${nome}.`, setorId: sector.id, detalhes: { antes: sector.nome, depois: nome } }, now)
+    }
+  }
+  function setLocalName(codigo, input) {
+    localCode(codigo)
+    const nome = input.nome === null ? null : text(input.nome, 'Nome', { max: 60 })
+    if (nome && nome.includes(' · ')) throw new HttpError(400, 'O nome não pode conter " · ".')
+    return transaction(() => {
+      const now = clock()
+      if (nome === null) db.prepare('DELETE FROM nomes_locais WHERE codigo = ?').run(codigo)
+      else db.prepare('INSERT INTO nomes_locais (codigo, nome, atualizado_em) VALUES (?, ?, ?) ON CONFLICT(codigo) DO UPDATE SET nome = excluded.nome, atualizado_em = excluded.atualizado_em').run(codigo, nome, now)
+      renameAreas(codigo, now)
+      return catalog()
+    })
+  }
+  // Áreas sem código (nome livre) mudam de nome direto; todas aceitam descrição
+  function updateSector(id, input) {
+    return transaction(() => {
+      const sector = db.prepare('SELECT * FROM setores WHERE id = ?').get(id)
+      if (!sector) throw new HttpError(404, 'Setor não encontrado.')
+      const now = clock()
+      if (input.nome !== undefined) {
+        if (sector.codigo) throw new HttpError(400, 'Área com código: troque o nome da planta, do setor ou da área em /api/identificacao.')
+        const nome = text(input.nome, 'Nome')
+        const other = getSector(nome)
+        if (other && other.id !== id) throw new HttpError(409, `Já existe uma área chamada ${nome}.`)
+        if (nome !== sector.nome) {
+          db.prepare('UPDATE setores SET nome = ? WHERE id = ?').run(nome, id)
+          insertEvent({ tipo: 'renomeacao', mensagem: `Área ${sector.nome} renomeada para ${nome}.`, setorId: id, detalhes: { antes: sector.nome, depois: nome } }, now)
+        }
+      }
+      if (input.descricao !== undefined) db.prepare('UPDATE setores SET descricao = ? WHERE id = ?').run(input.descricao === '' ? null : text(input.descricao, 'Descrição', { optional: true, max: 1000 }), id)
+      return sectorView(db.prepare('SELECT * FROM setores WHERE id = ?').get(id))
+    })
+  }
+
+  // ------------------------------------------------- histórico dos sensores
+  function requireSector(id) {
+    const sector = db.prepare('SELECT * FROM setores WHERE id = ?').get(id)
+    if (!sector) throw new HttpError(404, 'Setor não encontrado.')
+    return sector
+  }
+  function period({ inicio, fim }) {
+    const end = fim ?? clock()
+    return { start: inicio ?? end - DAY_MS, end }
+  }
+  // Leituras agrupadas em até `pontos` intervalos (média, mínimo e máximo de
+  // cada um), para o gráfico continuar leve em períodos longos
+  function sectorHistory(id, sensor, filters = {}, pontos = 120) {
+    requireSector(id)
+    if (!Object.hasOwn(CAMPOS_SETOR, sensor)) throw new HttpError(400, `Sensor deve ser um de: ${Object.keys(CAMPOS_SETOR).join(', ')}.`)
+    if (!Number.isSafeInteger(pontos) || pontos < 2 || pontos > 1000) throw new HttpError(400, 'pontos inválido (entre 2 e 1000).')
+    const { start, end } = period(filters)
+    const bucket = Math.max(30000, Math.ceil((end - start + 1) / pontos))
+    const value = `json_extract(detalhes, '$.${CAMPOS_SETOR[sensor]}')`
+    const rows = db.prepare(`SELECT CAST((registrado_em - ?) / ? AS INTEGER) AS grupo, avg(${value}) AS media, min(${value}) AS minimo, max(${value}) AS maximo, count(${value}) AS n, min(registrado_em) AS primeiro, max(registrado_em) AS ultimo
+      FROM eventos WHERE tipo = 'leitura_setor' AND setor_id = ? AND registrado_em BETWEEN ? AND ? AND typeof(${value}) IN ('integer', 'real')
+      GROUP BY grupo ORDER BY grupo`).all(start, bucket, id, start, end)
+    const total = rows.reduce((sum, row) => sum + row.n, 0)
+    const resumo = total ? {
+      minimo: Math.min(...rows.map(row => row.minimo)),
+      maximo: Math.max(...rows.map(row => row.maximo)),
+      media: rows.reduce((sum, row) => sum + row.media * row.n, 0) / total,
+      leituras: total,
+    } : null
+    return {
+      setorId: id, sensor, inicio: iso(start), fim: iso(end), intervaloMs: bucket, resumo,
+      pontos: rows.map(row => ({ data: iso(start + row.grupo * bucket + Math.floor(bucket / 2)), primeiro: iso(row.primeiro), ultimo: iso(row.ultimo), media: row.media, minimo: row.minimo, maximo: row.maximo, leituras: row.n })),
+    }
+  }
+  // Leituras brutas do período, para exportar em CSV
+  function sectorReadings(id, filters = {}) {
+    const sector = requireSector(id)
+    const { start, end } = period(filters)
+    const rows = db.prepare("SELECT detalhes, registrado_em FROM eventos WHERE tipo = 'leitura_setor' AND setor_id = ? AND registrado_em BETWEEN ? AND ? ORDER BY registrado_em, id LIMIT 200000").all(id, start, end)
+    return { setor: sector.nome, leituras: rows.map(row => { const detalhes = row.detalhes ? JSON.parse(row.detalhes) : null; return { data: iso(row.registrado_em), esp32: detalhes?.esp32 ?? null, ...sectorValues(detalhes) } }) }
+  }
+
+  // ---------------------------------------------------------- configurações
+  function getSettings() {
+    const stored = new Map(db.prepare('SELECT chave, valor FROM configuracoes').all().map(row => [row.chave, Number(row.valor)]))
+    return Object.fromEntries(Object.entries(CONFIGURACOES).map(([key, { padrao }]) => [key, stored.get(key) ?? padrao]))
+  }
+  function updateSettings(input) {
+    return transaction(() => {
+      for (const [key, value] of Object.entries(input)) {
+        const spec = CONFIGURACOES[key]
+        if (!spec) throw new HttpError(400, `Ajuste desconhecido: ${key}.`)
+        if (!Number.isSafeInteger(value) || value < spec.min || value > spec.max) throw new HttpError(400, `${key} deve ser um inteiro de ${spec.min} a ${spec.max}.`)
+        db.prepare('INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor').run(key, String(value))
+      }
+      return getSettings()
+    })
+  }
+  // Apaga leituras dos sensores das áreas mais antigas que a retenção
+  function pruneReadings() {
+    const { retencaoDias } = getSettings()
+    if (!retencaoDias) return { apagadas: 0 }
+    const limit = clock() - retencaoDias * DAY_MS
+    return transaction(() => {
+      const apagadas = db.prepare("DELETE FROM eventos WHERE tipo = 'leitura_setor' AND registrado_em < ?").run(limit).changes
+      return { apagadas }
+    })
+  }
+  return { catalog, setLocalName, updateSector, sectorHistory, sectorReadings, getSettings, updateSettings, pruneReadings, listSectors, createSector, deleteSector, deleteDevice, listAlertRules, createAlertRule, updateAlertRule, deleteAlertRule, listAlerts, acknowledgeAlert, listDevices: deviceRows, getDevice, saveDevice, recordLocation, recordDeparture, recordReading, recordEvent, listLocations, listEvents, listReadings, latestReadings }
 }
 module.exports = { createRepository, SENSORES }

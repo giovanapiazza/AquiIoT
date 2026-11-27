@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { getCollection } from '../services/api'
+import { getCollection, getSettings } from '../services/api'
 
 export function useData(interval) {
   const [state, setState] = useState({
     dispositivos: [],
     setores: [],
     eventos: [],
-    leituras: [],
+    configuracoes: { avisoSemDadosMin: 5, retencaoDias: 0 },
     alertas: [],
     loading: true,
     error: '',
@@ -19,28 +19,21 @@ export function useData(interval) {
     const controller = new AbortController()
     async function refresh() {
       try {
-        // Leituras dos sensores das áreas (temperatura e umidade do DHT11)
-        // e os alertas abertos, sinalizados em todas as páginas
-        const [dispositivos, setores, eventos, leituras, alertas] = await Promise.all(
-          [
-            'dispositivos',
-            'setores',
-            'eventos',
-            'eventos/sistema?tipo=leitura_setor&limite=100',
-            'alertas',
-          ].map((resource) =>
-            getCollection(
-              resource,
-              AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-            ),
+        // Cada área já traz a última leitura dos sensores; os alertas abertos
+        // são sinalizados em todas as páginas
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+        const [dispositivos, setores, eventos, alertas, configuracoes] = await Promise.all([
+          ...['dispositivos', 'setores', 'eventos', 'alertas'].map((resource) =>
+            getCollection(resource, signal),
           ),
-        )
+          getSettings(signal),
+        ])
         if (active)
           setState({
             dispositivos,
             setores,
             eventos,
-            leituras,
+            configuracoes,
             alertas,
             loading: false,
             error: '',

@@ -92,6 +92,7 @@ export default function App() {
           setIntervalValue(value)
           store('aquiiot.interval', value)
         }}
+        onChanged={data.refresh}
         theme={theme}
         onThemeChange={(value) => {
           setTheme(value)

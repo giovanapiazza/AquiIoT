@@ -123,6 +123,7 @@ export default function Devices({ dispositivos, eventos, onFlash, refresh }) {
       {device && (
         <DeviceSheet
           device={device}
+          onRenamed={refresh}
           eventos={eventos}
           onClose={() => setSelected(null)}
           onDeleted={() => {
