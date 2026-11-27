@@ -66,3 +66,11 @@ Para o setor não reconhecer chaveiros de outros andares, a gravação define:
 
 Os dois ficam nos bytes 470 e 471 da `ConfigSetor` (antes sobra de alinhamento);
 0 nos dois mantém o comportamento antigo.
+
+## Avisos sonoros
+
+O botão **Tocar buzzer** da ficha da área deixa um aviso numa fila do servidor.
+Cada ESP32 gravado com o buzzer marcado consulta `GET /api/avisos/<id do ESP32>`
+a cada 3 s (200 = toca 3 bipes, 204 = nada). Como é o ESP32 que abre a
+conexão, funciona com cada ESP32 numa rede diferente. O `POST /aviso` local
+continua disponível para quem estiver na mesma rede.

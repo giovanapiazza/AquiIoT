@@ -7,19 +7,34 @@ function numericId(value, name) {
   return Number(value)
 }
 
-// POST /aviso do ESP32 do setor (setor_configuravel.ino): X-API-Key + mensagem
-async function postAviso(ip, mensagem, chave) {
-  const response = await fetch(`http://${ip}/aviso`, {
-    method: 'POST',
-    headers: { 'X-API-Key': chave, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ mensagem }),
-    signal: AbortSignal.timeout(4000),
-  })
-  return { status: response.status, texto: (await response.text()).slice(0, 200) }
+// Fila de avisos sonoros. Cada ESP32 com buzzer pergunta a cada poucos
+// segundos (GET /api/avisos/:esp32) se há aviso para ele: funciona com o ESP32
+// em qualquer rede, porque é ele que abre a conexão, como nos outros envios.
+// Quem pede o aviso espera até `esperaMs` pela entrega; depois o aviso continua
+// na fila até `expiraMs`.
+function createAvisos({ esperaMs = 10000, expiraMs = 60000 } = {}) {
+  const pendentes = new Map()
+  function enviar(esp32, mensagem) {
+    return new Promise(resolve => {
+      const item = pendentes.get(esp32) ?? { esperando: [] }
+      Object.assign(item, { mensagem, criado: Date.now() })
+      item.esperando.push(resolve)
+      pendentes.set(esp32, item)
+      setTimeout(() => resolve(false), esperaMs).unref?.()
+    })
+  }
+  function retirar(esp32) {
+    const item = pendentes.get(esp32)
+    if (!item) return null
+    pendentes.delete(esp32)
+    if (Date.now() - item.criado > expiraMs) return null
+    item.esperando.forEach(resolve => resolve(true))
+    return item.mensagem
+  }
+  return { enviar, retirar }
 }
 
-// chaveAviso = PADRAO_CHAVE_SERVIDOR do firmware (ou a da aba Avançada)
-function createApp(repository, { chaveAviso = process.env.AVISO_CHAVE || 'MUDE_ESTA_CHAVE_DO_SERVIDOR', enviarAviso = postAviso } = {}) {
+function createApp(repository, { avisos = createAvisos() } = {}) {
   const app = express()
   app.use(cors())
   app.use(express.json({ limit: '32kb' }))
@@ -63,24 +78,24 @@ function createApp(repository, { chaveAviso = process.env.AVISO_CHAVE || 'MUDE_E
     const file = `leituras-${setor.normalize('NFD').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase()}.csv`
     res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${file}"`).send('\ufeff' + lines.join('\r\n') + '\r\n')
   })
-  // Aviso sonoro: manda POST /aviso a cada ESP32 da área, que toca o buzzer
+  // Aviso sonoro: entra na fila dos ESP32 da área com buzzer e espera a entrega
   app.post('/api/setores/:id/apitar', async (req, res) => {
     const id = numericId(req.params.id, 'setor')
     const alvos = repository.sectorTargets(id)
-    if (!alvos.length) throw new HttpError(409, 'Nenhum ESP32 desta área informou o endereço ainda. Ligue o ESP32 e espere ele conectar ao servidor.')
+    if (!alvos.length) throw new HttpError(409, 'Esta área ainda não tem ESP32 cadastrado.')
     const mensagem = typeof req.body.mensagem === 'string' && req.body.mensagem.trim() ? req.body.mensagem.trim().slice(0, 200) : 'Aviso sonoro pela interface.'
-    const resultados = await Promise.all(alvos.map(async ({ esp32, ip, buzzer }) => {
-      try {
-        const { status, texto } = await enviarAviso(ip, mensagem, chaveAviso)
-        return { esp32, ip, buzzer, ok: status >= 200 && status < 300, status, resposta: texto }
-      } catch (error) {
-        return { esp32, ip, buzzer, ok: false, erro: error.name === 'TimeoutError' || error.name === 'AbortError' ? 'sem resposta' : error.cause?.code || error.message }
-      }
-    }))
+    const resultados = await Promise.all(alvos.map(async ({ esp32, buzzer }) =>
+      // Sem buzzer marcado na gravação, o ESP32 nem consulta a fila
+      buzzer === false ? { esp32, buzzer, entregue: false } : { esp32, buzzer, entregue: await avisos.enviar(esp32, mensagem) }))
     repository.recordBuzzer(id, resultados)
-    if (resultados.some(r => r.ok)) return res.json({ resultados })
-    const motivo = resultados.map(r => `${r.esp32} (${r.ip}): ${r.erro || r.resposta || `HTTP ${r.status}`}`).join('; ')
-    res.status(502).json({ erro: `O aviso não chegou ao ESP32. ${motivo}`, resultados })
+    res.json({ resultados })
+  })
+  // Consulta do ESP32: 200 com o texto do aviso, ou 204 sem aviso
+  app.get('/api/avisos/:esp32', (req, res) => {
+    if (!/^[\w-]{1,40}$/.test(req.params.esp32)) throw new HttpError(400, 'Identificador de ESP32 inválido.')
+    const mensagem = avisos.retirar(req.params.esp32)
+    if (mensagem === null) return res.status(204).end()
+    res.type('text/plain').send(mensagem)
   })
   app.delete('/api/setores/:id', (req, res) => res.json(repository.deleteSector(numericId(req.params.id, 'setor'))))
   // Alertas: regras por limite de sensor e os alertas que elas geram
@@ -133,4 +148,4 @@ function createApp(repository, { chaveAviso = process.env.AVISO_CHAVE || 'MUDE_E
   })
   return app
 }
-module.exports = { createApp }
+module.exports = { createApp, createAvisos }

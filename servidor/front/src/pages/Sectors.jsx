@@ -27,7 +27,21 @@ export function StaleNotice({ setor, minutes, now }) {
   )
 }
 
-// Toca o buzzer dos ESP32 da área (o servidor manda POST /aviso a cada um)
+// Toca o buzzer dos ESP32 da área. O aviso fica numa fila no servidor e o
+// ESP32 busca a cada 3 s; aqui esperamos até ~10 s pela entrega.
+function ringMessage(resultados) {
+  const entregues = resultados.filter((r) => r.entregue).length
+  const semBuzzer = resultados.filter((r) => r.buzzer === false).length
+  if (entregues === resultados.length) return ['O ESP32 recebeu o aviso e tocou 3 bipes.', false]
+  if (entregues) return [`${entregues} de ${resultados.length} ESP32 da área receberam o aviso.`, false]
+  if (semBuzzer === resultados.length)
+    return ['Nenhum ESP32 desta área foi gravado com o buzzer marcado.', true]
+  return [
+    'O ESP32 ainda não buscou o aviso: confira se está ligado e conectado. Se ele conectar no próximo minuto, toca.',
+    true,
+  ]
+}
+
 function BuzzerButton({ setor }) {
   const [state, setState] = useState({ busy: false, message: null, error: false })
   // Sensores informados pelo ESP32 ao conectar; null = ainda não informou
@@ -36,15 +50,8 @@ function BuzzerButton({ setor }) {
     setState({ busy: true, message: null, error: false })
     try {
       const { resultados } = await ringSector(setor.id)
-      const ok = resultados.filter((r) => r.ok).length
-      setState({
-        busy: false,
-        error: false,
-        message:
-          ok === resultados.length
-            ? 'Aviso enviado. O buzzer toca 3 bipes.'
-            : `Aviso enviado a ${ok} de ${resultados.length} ESP32 da área.`,
-      })
+      const [message, error] = ringMessage(resultados)
+      setState({ busy: false, message, error })
     } catch (error) {
       setState({ busy: false, error: true, message: error.message })
     }
@@ -53,12 +60,12 @@ function BuzzerButton({ setor }) {
     <>
       <button className="button sheet-edit" onClick={ring} disabled={state.busy}>
         <BellRing size={18} aria-hidden="true" />
-        {state.busy ? 'Enviando aviso…' : 'Tocar buzzer'}
+        {state.busy ? 'Esperando o ESP32…' : 'Tocar buzzer'}
       </button>
       {semBuzzer && (
         <p className="hint">
-          O buzzer não foi marcado na gravação deste ESP32: ele recebe o aviso,
-          mas não toca. Grave de novo com o buzzer marcado.
+          O buzzer não foi marcado na gravação deste ESP32. Grave de novo com
+          o buzzer marcado para receber os avisos.
         </p>
       )}
       {state.message && (

@@ -73,23 +73,25 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
       ultimoContato: iso(contact?.data ?? null),
     }
   }
-  // ESP32 da área que já informaram o IP (evento esp32_online ao conectar), o
-  // mais recente de cada um; o servidor manda os avisos para http://<ip>/aviso
+  // ESP32 da área e se têm buzzer (lista de sensores do último esp32_online de
+  // cada um; null = ainda não informou). Os avisos ficam numa fila que o
+  // próprio ESP32 consulta, então não importa em que rede ele está.
   function sectorTargets(id) {
     if (!db.prepare('SELECT id FROM setores WHERE id = ?').get(id)) throw new HttpError(404, 'Setor não encontrado.')
-    const targets = new Map()
+    const buzzer = new Map()
     for (const row of db.prepare("SELECT detalhes FROM eventos WHERE tipo = 'esp32_online' AND setor_id = ? ORDER BY registrado_em DESC, id DESC LIMIT 50").all(id)) {
       const detalhes = row.detalhes ? JSON.parse(row.detalhes) : null
-      if (typeof detalhes?.ip !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(detalhes.ip)) continue
-      const esp32 = typeof detalhes.esp32 === 'string' ? detalhes.esp32 : detalhes.ip
-      if (!targets.has(esp32)) targets.set(esp32, { esp32, ip: detalhes.ip, buzzer: typeof detalhes.sensores === 'string' ? /\bbuzzer\b/.test(detalhes.sensores) : null })
+      if (typeof detalhes?.esp32 !== 'string' || buzzer.has(detalhes.esp32)) continue
+      buzzer.set(detalhes.esp32, typeof detalhes.sensores === 'string' ? /\bbuzzer\b/.test(detalhes.sensores) : null)
     }
-    return [...targets.values()]
+    const receptores = db.prepare('SELECT id FROM receptores WHERE setor_id = ? ORDER BY criado_em, id').all(id).map(r => r.id)
+    for (const esp32 of buzzer.keys()) if (!receptores.includes(esp32)) receptores.push(esp32)
+    return receptores.map(esp32 => ({ esp32, buzzer: buzzer.get(esp32) ?? null }))
   }
   // Registra no histórico do sistema o aviso sonoro pedido pela interface
   function recordBuzzer(id, resultados) {
-    const ok = resultados.filter(r => r.ok).length
-    insertEvent({ tipo: 'aviso_sonoro', nivel: ok ? 'info' : 'aviso', mensagem: ok ? `Aviso sonoro enviado a ${ok} ESP32 da área.` : 'O aviso sonoro não chegou a nenhum ESP32 da área.', setorId: id, detalhes: { resultados } }, clock())
+    const ok = resultados.filter(r => r.entregue).length
+    insertEvent({ tipo: 'aviso_sonoro', nivel: ok ? 'info' : 'aviso', mensagem: ok ? `Aviso sonoro entregue a ${ok} ESP32 da área.` : 'O aviso sonoro ainda não foi buscado por nenhum ESP32 da área.', setorId: id, detalhes: { resultados } }, clock())
   }
   function listSectors() { return db.prepare('SELECT * FROM setores ORDER BY id').all().map(sectorView) }
   function getSectorByCode(codigo) { return db.prepare('SELECT * FROM setores WHERE codigo = ?').get(codigo) }

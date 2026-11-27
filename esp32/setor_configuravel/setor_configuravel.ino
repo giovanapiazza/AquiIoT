@@ -163,6 +163,11 @@ portMUX_TYPE travaDesconexoes = portMUX_INITIALIZER_UNLOCKED;
 // Aviso do servidor: o handler HTTP preenche e o loop trata
 volatile bool avisoPendente = false;
 String textoAviso;
+// Com buzzer, o ESP32 busca avisos no servidor (GET /api/avisos/<id>) a cada
+// INTERVALO_BUSCAR_AVISO_MS: funciona em qualquer rede, ao contrario do
+// POST /aviso local, que exige o servidor na mesma rede do ESP32.
+const unsigned long INTERVALO_BUSCAR_AVISO_MS = 3000;
+unsigned long ultimaBuscaAvisoMs = 0;
 
 struct Leitura {
   bool valida = false;
@@ -493,6 +498,29 @@ int postarJson(const char* caminho, const String& corpo) {
   return codigo;
 }
 
+// GET /api/avisos/<id>: 200 = texto do aviso, 204 = nada
+void buscarAviso() {
+  const String url = urlBackend + "/api/avisos/" + espId;
+  WiFiClient clienteHttp;
+  WiFiClientSecure clienteHttps;
+  clienteHttps.setInsecure();
+  HTTPClient http;
+  const bool https = url.startsWith("https://");
+  if (!(https ? http.begin(clienteHttps, url) : http.begin(clienteHttp, url))) return;
+  http.setConnectTimeout(TIMEOUT_BACKEND_MS);
+  http.setTimeout(TIMEOUT_BACKEND_MS);
+  const int codigo = http.GET();
+  if (codigo == 200 && !avisoPendente) {
+    const String texto = http.getString();
+    textoAviso = texto.substring(0, 200);
+    avisoPendente = true;
+  } else if (codigo < 0 || codigo >= 500) {
+    houveFalha = true;
+    ultimaFalhaMs = millis();
+  }
+  http.end();
+}
+
 // Texto como string JSON (o nome do usuario pode ter aspas ou acentos)
 String textoJson(const String& texto) {
   String r = "\"";
@@ -576,6 +604,11 @@ void enviarAoBackend() {
                "\",\"mensagem\":\"ESP32 conectado.\",\"detalhes\":{\"esp32\":\"" + espId + "\",\"ip\":\"" +
                WiFi.localIP().toString() + "\",\"sensores\":\"" + nomesSensores() + "\"}}";
     if (concluido(postarJson("/api/eventos", j))) ipInformado = true;
+    return;
+  }
+  if (ativo(SENSOR_BUZZER) && millis() - ultimaBuscaAvisoMs >= INTERVALO_BUSCAR_AVISO_MS) {
+    ultimaBuscaAvisoMs = millis();
+    buscarAviso();
     return;
   }
   // Prioridade: saidas (para a interface atualizar logo), presencas, sensores

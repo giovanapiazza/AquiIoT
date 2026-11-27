@@ -62,12 +62,12 @@ export async function getIdentification() {
 }
 
 // Requisição que altera dados; devolve o JSON ou lança o erro da API
-async function send(method, path, body) {
+async function send(method, path, body, timeout = 8000) {
   const response = await fetch(`${API_URL}/api/${path}`, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(timeout),
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.erro || `HTTP ${response.status}`)
@@ -78,8 +78,10 @@ async function send(method, path, body) {
 export const deleteDevice = (id) =>
   send('DELETE', `dispositivos/${encodeURIComponent(id)}`)
 export const deleteSector = (id) => send('DELETE', `setores/${id}`)
-// Aviso sonoro: o servidor manda tocar o buzzer dos ESP32 da área
-export const ringSector = (id) => send('POST', `setores/${id}/apitar`, {})
+// Aviso sonoro: o servidor deixa o aviso na fila e espera até ~10 s o ESP32
+// da área buscar
+export const ringSector = (id) =>
+  send('POST', `setores/${id}/apitar`, {}, 20000)
 
 // Alertas por limite de sensor
 export const createAlertRule = (rule) => send('POST', 'alertas/regras', rule)
