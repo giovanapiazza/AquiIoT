@@ -52,13 +52,14 @@ const char* PADRAO_CHAVE_SERVIDOR = "MUDE_ESTA_CHAVE_DO_SERVIDOR";
 //   LDR       GPIO34 (3V3 - LDR - GPIO34 - 10k - GND)
 //   Microfone GPIO35 (AO do modulo, VCC em 3V3)
 //   DHT11     GPIO32 (DATA)                       } mesmo pino: use um ou outro
-//   Termistor GPIO32 (3V3 - NTC - GPIO32 - 10k - GND) }
+//   Termistor GPIO32 (3V3 - NTC - GPIO32 - 10k - GND) }  (ou 1k, com SENSOR_NTC_1K)
 //   Buzzer    GPIO25 (1k em serie, buzzer passivo) toca nos avisos do servidor
 const uint8_t SENSOR_LDR = 0x01;
 const uint8_t SENSOR_MICROFONE = 0x02;
 const uint8_t SENSOR_DHT11 = 0x04;
 const uint8_t SENSOR_TERMISTOR = 0x08;
 const uint8_t SENSOR_BUZZER = 0x10;
+const uint8_t SENSOR_NTC_1K = 0x20; // termistor com resistor fixo de 1 kOhm (escala 0 dB do ADC)
 const uint8_t SENSORES_POR_BITS = 0x80; // campo com bits (senao: 0 padrao, 1 ligados, 2 desligados)
 const uint8_t PADRAO_SENSORES = SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11;
 
@@ -101,7 +102,9 @@ const int PINO_BUZZER = 25;
 // Termistor NTC 10 kOhm (B = 3950) entre 3V3 e GPIO32, resistor fixo de 10 kOhm ate o GND
 const float NTC_R0 = 10000.0f;     // resistencia do NTC a 25 C
 const float NTC_BETA = 3950.0f;    // coeficiente B do datasheet
-const float NTC_R_FIXO = 10000.0f; // resistor fixo do divisor
+const float NTC_R_FIXO = 10000.0f; // resistor fixo do divisor (padrao)
+const float NTC_R_FIXO_1K = 1000.0f; // opcao SENSOR_NTC_1K
+const float NTC_MAX_MV_0DB = 950.0f; // limite util do ADC com atenuacao de 0 dB
 const float NTC_VCC_MV = 3300.0f;
 const int NTC_AMOSTRAS = 16;
 const unsigned long DURACAO_BIP_MS = 300;
@@ -205,11 +208,12 @@ void carregarConfiguracao() {
   senhaChaveiros = ouPadrao(config.senhaChaveiros, PADRAO_SENHA_CHAVEIROS);
   chaveDispositivo = ouPadrao(config.chave, PADRAO_CHAVE_DISPOSITIVO);
   chaveServidor = ouPadrao(config.chaveServidor, PADRAO_CHAVE_SERVIDOR);
-  if (config.sensores & SENSORES_POR_BITS) sensoresAtivos = config.sensores & 0x1f;
+  if (config.sensores & SENSORES_POR_BITS) sensoresAtivos = config.sensores & 0x3f;
   else if (config.sensores == 2) sensoresAtivos = 0;
   else sensoresAtivos = PADRAO_SENSORES; // 0 (padrao) ou 1 (ligados, formato antigo)
   // DHT11 e termistor usam o mesmo pino: o DHT11 tem prioridade
   if (sensoresAtivos & SENSOR_DHT11) sensoresAtivos &= ~SENSOR_TERMISTOR;
+  if (!(sensoresAtivos & SENSOR_TERMISTOR)) sensoresAtivos &= ~SENSOR_NTC_1K;
   sensoresLigados = sensoresAtivos & (SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11 | SENSOR_TERMISTOR);
 }
 
@@ -219,7 +223,7 @@ String nomesSensores() {
   String t;
   const struct { uint8_t bit; const char* nome; } lista[] = {
       {SENSOR_LDR, "LDR"}, {SENSOR_MICROFONE, "microfone"}, {SENSOR_DHT11, "DHT11"},
-      {SENSOR_TERMISTOR, "termistor"}, {SENSOR_BUZZER, "buzzer"}};
+      {SENSOR_TERMISTOR, "termistor"}, {SENSOR_NTC_1K, "resistor 1k"}, {SENSOR_BUZZER, "buzzer"}};
   for (const auto& s : lista) {
     if (!ativo(s.bit)) continue;
     if (t.length()) t += ", ";
@@ -327,8 +331,11 @@ float lerTermistor() {
   uint32_t somaMv = 0;
   for (int i = 0; i < NTC_AMOSTRAS; i++) somaMv += analogReadMilliVolts(PINO_DHT);
   const float mv = somaMv / static_cast<float>(NTC_AMOSTRAS);
-  if (mv < 30.0f || mv > NTC_VCC_MV - 30.0f) return NAN;
-  const float rNtc = NTC_R_FIXO * (NTC_VCC_MV - mv) / mv;
+  // Com 1 kOhm a tensao fica baixa (~0,3 V a 25 C): le na escala de 0 dB,
+  // que vai ate ~0,95 V (cerca de 0 a 60 C)
+  const bool r1k = ativo(SENSOR_NTC_1K);
+  if (mv < 30.0f || mv > (r1k ? NTC_MAX_MV_0DB : NTC_VCC_MV - 30.0f)) return NAN;
+  const float rNtc = (r1k ? NTC_R_FIXO_1K : NTC_R_FIXO) * (NTC_VCC_MV - mv) / mv;
   const float c = 1.0f / (1.0f / 298.15f + logf(rNtc / NTC_R0) / NTC_BETA) - 273.15f;
   return (c > -20.0f && c < 80.0f) ? c : NAN;
 }
@@ -610,7 +617,7 @@ void setup() {
   if (ativo(SENSOR_DHT11)) dht.begin();
   if (ativo(SENSOR_TERMISTOR)) {
     pinMode(PINO_DHT, INPUT);
-    analogSetPinAttenuation(PINO_DHT, ADC_11db);
+    analogSetPinAttenuation(PINO_DHT, ativo(SENSOR_NTC_1K) ? ADC_0db : ADC_11db);
   }
   if (ativo(SENSOR_BUZZER)) iniciarBuzzer();
 

@@ -20,6 +20,7 @@ Sensores desmarcados vão como `null` ao banco.
 | Microfone (KY-037/MAX4466) | GPIO35 | AO no GPIO35, VCC em 3V3, GND |
 | DHT11 | GPIO32 | DATA no GPIO32, VCC em 3V3, GND |
 | Termistor NTC 10 kΩ (B 3950) | GPIO32 | 3V3 → NTC → GPIO32 → 10 kΩ → GND (sem umidade) |
+| Termistor NTC com resistor de 1 kΩ | GPIO32 | 3V3 → NTC → GPIO32 → 1 kΩ → GND; opção própria na gravação (lê de ~0 a 60 °C) |
 | Buzzer passivo | GPIO25 | GPIO25 → 1 kΩ → buzzer + ; buzzer − no GND. Toca 3 bipes a cada aviso do servidor |
 
 DHT11 e termistor usam o mesmo pino: escolha um. No campo `sensores` da

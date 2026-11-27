@@ -130,16 +130,19 @@ export const SENSOR_BITS = {
   dht11: 0x04,
   termistor: 0x08,
   buzzer: 0x10,
+  ntc1k: 0x20, // termistor com resistor fixo de 1 kΩ
 }
 const SENSOR_BY_BITS = 0x80
 
-// {ldr, microfone, temperatura: 'nenhum' | 'dht11' | 'termistor', buzzer} -> byte
+// {ldr, microfone, temperatura: 'nenhum' | 'dht11' | 'termistor' | 'termistor1k', buzzer} -> byte
 export function sensorByte({ ldr, microfone, temperatura, buzzer }) {
   let value = SENSOR_BY_BITS
   if (ldr) value |= SENSOR_BITS.ldr
   if (microfone) value |= SENSOR_BITS.microfone
   if (temperatura === 'dht11') value |= SENSOR_BITS.dht11
   if (temperatura === 'termistor') value |= SENSOR_BITS.termistor
+  if (temperatura === 'termistor1k')
+    value |= SENSOR_BITS.termistor | SENSOR_BITS.ntc1k
   if (buzzer) value |= SENSOR_BITS.buzzer
   return value
 }
