@@ -7,7 +7,19 @@ function numericId(value, name) {
   return Number(value)
 }
 
-function createApp(repository) {
+// POST /aviso do ESP32 do setor (setor_configuravel.ino): X-API-Key + mensagem
+async function postAviso(ip, mensagem, chave) {
+  const response = await fetch(`http://${ip}/aviso`, {
+    method: 'POST',
+    headers: { 'X-API-Key': chave, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ mensagem }),
+    signal: AbortSignal.timeout(4000),
+  })
+  return { status: response.status, texto: (await response.text()).slice(0, 200) }
+}
+
+// chaveAviso = PADRAO_CHAVE_SERVIDOR do firmware (ou a da aba Avançada)
+function createApp(repository, { chaveAviso = process.env.AVISO_CHAVE || 'MUDE_ESTA_CHAVE_DO_SERVIDOR', enviarAviso = postAviso } = {}) {
   const app = express()
   app.use(cors())
   app.use(express.json({ limit: '32kb' }))
@@ -50,6 +62,25 @@ function createApp(repository) {
       ...leituras.map(l => [l.data, local(l.data), l.esp32, l.temperatura, l.umidade, l.luminosidade_adc, l.som].map(cell).join(';'))]
     const file = `leituras-${setor.normalize('NFD').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase()}.csv`
     res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${file}"`).send('\ufeff' + lines.join('\r\n') + '\r\n')
+  })
+  // Aviso sonoro: manda POST /aviso a cada ESP32 da área, que toca o buzzer
+  app.post('/api/setores/:id/apitar', async (req, res) => {
+    const id = numericId(req.params.id, 'setor')
+    const alvos = repository.sectorTargets(id)
+    if (!alvos.length) throw new HttpError(409, 'Nenhum ESP32 desta área informou o endereço ainda. Ligue o ESP32 e espere ele conectar ao servidor.')
+    const mensagem = typeof req.body.mensagem === 'string' && req.body.mensagem.trim() ? req.body.mensagem.trim().slice(0, 200) : 'Aviso sonoro pela interface.'
+    const resultados = await Promise.all(alvos.map(async ({ esp32, ip, buzzer }) => {
+      try {
+        const { status, texto } = await enviarAviso(ip, mensagem, chaveAviso)
+        return { esp32, ip, buzzer, ok: status >= 200 && status < 300, status, resposta: texto }
+      } catch (error) {
+        return { esp32, ip, buzzer, ok: false, erro: error.name === 'TimeoutError' || error.name === 'AbortError' ? 'sem resposta' : error.cause?.code || error.message }
+      }
+    }))
+    repository.recordBuzzer(id, resultados)
+    if (resultados.some(r => r.ok)) return res.json({ resultados })
+    const motivo = resultados.map(r => `${r.esp32} (${r.ip}): ${r.erro || r.resposta || `HTTP ${r.status}`}`).join('; ')
+    res.status(502).json({ erro: `O aviso não chegou ao ESP32. ${motivo}`, resultados })
   })
   app.delete('/api/setores/:id', (req, res) => res.json(repository.deleteSector(numericId(req.params.id, 'setor'))))
   // Alertas: regras por limite de sensor e os alertas que elas geram

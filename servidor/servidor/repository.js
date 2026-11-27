@@ -73,6 +73,24 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
       ultimoContato: iso(contact?.data ?? null),
     }
   }
+  // ESP32 da área que já informaram o IP (evento esp32_online ao conectar), o
+  // mais recente de cada um; o servidor manda os avisos para http://<ip>/aviso
+  function sectorTargets(id) {
+    if (!db.prepare('SELECT id FROM setores WHERE id = ?').get(id)) throw new HttpError(404, 'Setor não encontrado.')
+    const targets = new Map()
+    for (const row of db.prepare("SELECT detalhes FROM eventos WHERE tipo = 'esp32_online' AND setor_id = ? ORDER BY registrado_em DESC, id DESC LIMIT 50").all(id)) {
+      const detalhes = row.detalhes ? JSON.parse(row.detalhes) : null
+      if (typeof detalhes?.ip !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(detalhes.ip)) continue
+      const esp32 = typeof detalhes.esp32 === 'string' ? detalhes.esp32 : detalhes.ip
+      if (!targets.has(esp32)) targets.set(esp32, { esp32, ip: detalhes.ip, buzzer: typeof detalhes.sensores === 'string' ? /\bbuzzer\b/.test(detalhes.sensores) : null })
+    }
+    return [...targets.values()]
+  }
+  // Registra no histórico do sistema o aviso sonoro pedido pela interface
+  function recordBuzzer(id, resultados) {
+    const ok = resultados.filter(r => r.ok).length
+    insertEvent({ tipo: 'aviso_sonoro', nivel: ok ? 'info' : 'aviso', mensagem: ok ? `Aviso sonoro enviado a ${ok} ESP32 da área.` : 'O aviso sonoro não chegou a nenhum ESP32 da área.', setorId: id, detalhes: { resultados } }, clock())
+  }
   function listSectors() { return db.prepare('SELECT * FROM setores ORDER BY id').all().map(sectorView) }
   function getSectorByCode(codigo) { return db.prepare('SELECT * FROM setores WHERE codigo = ?').get(codigo) }
   function createSector(input) {
@@ -531,6 +549,6 @@ function createRepository(db, { clock = Date.now, offlineAfterMs = 120000 } = {}
       return { apagadas }
     })
   }
-  return { catalog, setLocalName, updateSector, sectorHistory, sectorReadings, getSettings, updateSettings, pruneReadings, listSectors, createSector, deleteSector, deleteDevice, listAlertRules, createAlertRule, updateAlertRule, deleteAlertRule, listAlerts, acknowledgeAlert, listDevices: deviceRows, getDevice, saveDevice, recordLocation, recordDeparture, recordReading, recordEvent, listLocations, listEvents, listReadings, latestReadings }
+  return { sectorTargets, recordBuzzer, catalog, setLocalName, updateSector, sectorHistory, sectorReadings, getSettings, updateSettings, pruneReadings, listSectors, createSector, deleteSector, deleteDevice, listAlertRules, createAlertRule, updateAlertRule, deleteAlertRule, listAlerts, acknowledgeAlert, listDevices: deviceRows, getDevice, saveDevice, recordLocation, recordDeparture, recordReading, recordEvent, listLocations, listEvents, listReadings, latestReadings }
 }
 module.exports = { createRepository, SENSORES }

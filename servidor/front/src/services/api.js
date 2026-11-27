@@ -78,6 +78,8 @@ async function send(method, path, body) {
 export const deleteDevice = (id) =>
   send('DELETE', `dispositivos/${encodeURIComponent(id)}`)
 export const deleteSector = (id) => send('DELETE', `setores/${id}`)
+// Aviso sonoro: o servidor manda tocar o buzzer dos ESP32 da área
+export const ringSector = (id) => send('POST', `setores/${id}/apitar`, {})
 
 // Alertas por limite de sensor
 export const createAlertRule = (rule) => send('POST', 'alertas/regras', rule)

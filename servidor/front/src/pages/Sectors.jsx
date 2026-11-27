@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
-import { Pencil, Plus } from 'lucide-react'
+import { BellRing, Pencil, Plus } from 'lucide-react'
 import { PageHeader } from '../components/Shell'
 import { DangerZone, Empty, Fields, Modal, Presence } from '../components/DataUI'
-import { deleteSector } from '../services/api'
+import { deleteSector, ringSector } from '../services/api'
 import { VisitList } from '../components/Visits'
 import DeviceSheet from '../components/DeviceSheet'
 import { ago, eventDateTime, plural } from '../utils/format'
@@ -24,6 +24,49 @@ export function StaleNotice({ setor, minutes, now }) {
         ? `ESP32 sem enviar dados ${ago(stale.last, now)}`
         : 'ESP32 ainda não enviou dados dos sensores'}
     </p>
+  )
+}
+
+// Toca o buzzer dos ESP32 da área (o servidor manda POST /aviso a cada um)
+function BuzzerButton({ setor }) {
+  const [state, setState] = useState({ busy: false, message: null, error: false })
+  // Sensores informados pelo ESP32 ao conectar; null = ainda não informou
+  const semBuzzer = setor.sensores && !setor.sensores.includes('buzzer')
+  async function ring() {
+    setState({ busy: true, message: null, error: false })
+    try {
+      const { resultados } = await ringSector(setor.id)
+      const ok = resultados.filter((r) => r.ok).length
+      setState({
+        busy: false,
+        error: false,
+        message:
+          ok === resultados.length
+            ? 'Aviso enviado. O buzzer toca 3 bipes.'
+            : `Aviso enviado a ${ok} de ${resultados.length} ESP32 da área.`,
+      })
+    } catch (error) {
+      setState({ busy: false, error: true, message: error.message })
+    }
+  }
+  return (
+    <>
+      <button className="button sheet-edit" onClick={ring} disabled={state.busy}>
+        <BellRing size={18} aria-hidden="true" />
+        {state.busy ? 'Enviando aviso…' : 'Tocar buzzer'}
+      </button>
+      {semBuzzer && (
+        <p className="hint">
+          O buzzer não foi marcado na gravação deste ESP32: ele recebe o aviso,
+          mas não toca. Grave de novo com o buzzer marcado.
+        </p>
+      )}
+      {state.message && (
+        <p className={state.error ? 'stale-sensor' : 'hint'} role="status">
+          {state.message}
+        </p>
+      )}
+    </>
   )
 }
 
@@ -61,6 +104,7 @@ function AreaSheet({ setor, setores, dispositivos, eventos, configuracoes, updat
         <Pencil size={18} aria-hidden="true" />
         Editar nomes e descrição
       </button>
+      <BuzzerButton setor={setor} />
       <h3 className="sheet-section">Sensores</h3>
       <StaleNotice setor={setor} minutes={configuracoes.avisoSemDadosMin} now={now} />
       <SensorTiles setor={setor} onOpen={setChart} />
