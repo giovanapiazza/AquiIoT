@@ -51,3 +51,18 @@ O script compila este firmware e o do chaveiro e publica em `servidor/front/publ
 Os `.bin` gerados (inclusive `servidor/front/public/firmware/setor/`, que leva
 a senha da rede) vão ao Git: faça commit depois de rodar o script e use
 `git pull` no servidor para recebê-los.
+
+## Alcance da rede dos chaveiros
+
+Para o setor não reconhecer chaveiros de outros andares, a gravação define:
+
+- **Sinal mínimo (RSSI)**: presenças com sinal abaixo do limite são ignoradas
+  (o chaveiro some depois de 15 s). Quem já está presente só sai 5 dB abaixo do
+  limite, para não ficar entrando e saindo na borda. Para calibrar, veja o RSSI
+  dos chaveiros na interface: dentro da sala e no andar de cima/baixo.
+- **Potência do Wi-Fi**: diminui o alcance da rede invisível. O rádio é um só,
+  então vale também para a conexão com o roteador; use Baixa/Mínima só com o
+  roteador perto.
+
+Os dois ficam nos bytes 470 e 471 da `ConfigSetor` (antes sobra de alinhamento);
+0 nos dois mantém o comportamento antigo.

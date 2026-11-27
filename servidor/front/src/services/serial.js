@@ -100,6 +100,8 @@ export const buildConfigSector = (values) =>
 export const SECTOR_CONFIG_ADDRESS = 0x290000
 // struct ConfigSetor do .ino = 476 bytes, soma no byte 472.
 // sensores: 0x80 + bits de SENSOR_BITS (formato antigo: 0 = padrão, 1 = ligados, 2 = desligados)
+// rssiMinimo: 0 = sem limite, N = ignora chaveiros abaixo de -N dBm
+// potencia: 0 = máxima, 1 = média, 2 = baixa, 3 = mínima
 export const buildSectorConfig = (values) =>
   buildSector(
     {
@@ -117,7 +119,11 @@ export const buildSectorConfig = (values) =>
         ['chave', 339, 65],
         ['chaveServidor', 404, 65],
       ],
-      bytes: [['sensores', 469]],
+      bytes: [
+        ['sensores', 469],
+        ['rssiMinimo', 470],
+        ['potencia', 471],
+      ],
     },
     values,
   )

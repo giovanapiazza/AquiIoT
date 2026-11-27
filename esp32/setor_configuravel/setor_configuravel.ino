@@ -81,6 +81,8 @@ struct ConfigSetor {
   char chave[65];         // X-Device-Key dos chaveiros
   char chaveServidor[65]; // X-API-Key de POST /aviso
   uint8_t sensores;       // 0x80 | bits SENSOR_*; antigo: 0 = padrao, 1 = ligados, 2 = desligados
+  uint8_t rssiMinimo;     // 0 = sem limite; N = ignora chaveiros com RSSI abaixo de -N dBm
+  uint8_t potencia;       // 0 = maxima, 1 = media, 2 = baixa, 3 = minima (bytes que eram sobra)
   uint32_t soma;
 };
 // A interface web monta este bloco byte a byte (servidor/front/src/services/serial.js)
@@ -94,6 +96,15 @@ String codigoLocal, espId, redeSta, senhaSta, urlBackend, redeChaveiros, senhaCh
     chaveDispositivo, chaveServidor;
 uint8_t sensoresAtivos = PADRAO_SENSORES;
 bool sensoresLigados = true; // algum sensor de leitura ativo
+int rssiMinimo = 0;           // dBm (negativo); 0 = sem limite
+uint8_t nivelPotencia = 0;
+
+// Alcance da rede dos chaveiros. O radio e um so: a potencia vale tambem para a
+// conexao com o roteador. Para nao "piscar" na borda, quem ja esta presente so
+// sai quando fica MARGEM_RSSI_DB abaixo do limite.
+const int MARGEM_RSSI_DB = 5;
+const wifi_power_t POTENCIAS[] = {WIFI_POWER_19_5dBm, WIFI_POWER_11dBm, WIFI_POWER_5dBm, WIFI_POWER_2dBm};
+const char* NOMES_POTENCIA[] = {"maxima (19,5 dBm)", "media (11 dBm)", "baixa (5 dBm)", "minima (2 dBm)"};
 
 const int PINO_LDR = 34;       // ADC1 / divisor de tensao
 const int PINO_MICROFONE = 35; // ADC1 / AO do modulo de microfone
@@ -214,6 +225,8 @@ void carregarConfiguracao() {
   // DHT11 e termistor usam o mesmo pino: o DHT11 tem prioridade
   if (sensoresAtivos & SENSOR_DHT11) sensoresAtivos &= ~SENSOR_TERMISTOR;
   if (!(sensoresAtivos & SENSOR_TERMISTOR)) sensoresAtivos &= ~SENSOR_NTC_1K;
+  rssiMinimo = (config.rssiMinimo >= 30 && config.rssiMinimo <= 100) ? -static_cast<int>(config.rssiMinimo) : 0;
+  nivelPotencia = config.potencia <= 3 ? config.potencia : 0;
   sensoresLigados = sensoresAtivos & (SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11 | SENSOR_TERMISTOR);
 }
 
@@ -586,6 +599,16 @@ void receberPresenca() {
     servidor.send(400, "text/plain", "Informe id com 4 digitos (TTNN) e RSSI valido (-120 a -1).");
     return;
   }
+  if (rssiMinimo != 0) {
+    bool presente = false;
+    for (const Chaveiro& c : chaveiros) if (c.id == id && c.presente) presente = true;
+    // Fraco demais: provavelmente outro andar/sala. Nao renova a presenca;
+    // se ja estava aqui, sai sozinho pelo tempo (PRESENCA_EXPIRA_MS).
+    if (rssi < rssiMinimo - (presente ? MARGEM_RSSI_DB : 0)) {
+      servidor.send(200, "text/plain", "Sinal abaixo do limite deste setor; presenca ignorada.");
+      return;
+    }
+  }
   atualizarChaveiro(id, rssi, nome, servidor.client().remoteIP());
   servidor.send(200, "text/plain", "Presenca atualizada.");
 }
@@ -611,6 +634,8 @@ void setup() {
   Serial.printf("\n=== ESP32 de setor AquiIoT %s ===\n", espId.c_str());
   Serial.printf("Rede: %s | Backend: %s | Sensores: %s\n", redeSta.c_str(), urlBackend.c_str(),
                 nomesSensores().c_str());
+  if (rssiMinimo) Serial.printf("Alcance: chaveiros com RSSI >= %d dBm\n", rssiMinimo);
+  else Serial.println("Alcance: sem limite de RSSI");
   if (!backendConfigurado()) Serial.println("[CONFIG] Sem rede ou endereco do servidor (segredos.h ou aba Avancada): nada sera enviado ao banco.");
 
   if (sensoresLigados) analogReadResolution(12);
@@ -629,6 +654,9 @@ void setup() {
   } else {
     Serial.println("[AP] Falha ao criar a rede dos chaveiros (senha precisa de 8 a 63 caracteres).");
   }
+  // Depois de ligar o radio (softAP); vale para as duas redes
+  WiFi.setTxPower(POTENCIAS[nivelPotencia]);
+  Serial.printf("[AP] Potencia do Wi-Fi: %s\n", NOMES_POTENCIA[nivelPotencia]);
   if (backendConfigurado()) {
     WiFi.setAutoReconnect(true);
     WiFi.begin(redeSta.c_str(), senhaSta.c_str());

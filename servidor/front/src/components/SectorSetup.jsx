@@ -150,6 +150,41 @@ function SensorPicker({ value, onChange }) {
   )
 }
 
+// Alcance da rede dos chaveiros: limite de sinal (RSSI) e potência do Wi-Fi
+const DEFAULT_RANGE = { rssiMinimo: '75', potencia: '0' }
+
+function RangePicker({ value, onChange }) {
+  const set = (name) => (e) => onChange({ ...value, [name]: e.target.value })
+  return (
+    <>
+      <label className="field">
+        <span>Sinal mínimo do chaveiro (evita pegar outros andares)</span>
+        <select value={value.rssiMinimo} onChange={set('rssiMinimo')}>
+          <option value="0">Sem limite</option>
+          <option value="60">-60 dBm (bem perto, mesma sala)</option>
+          <option value="67">-67 dBm (sala e corredor próximo)</option>
+          <option value="75">-75 dBm (recomendado)</option>
+          <option value="80">-80 dBm (alcance maior)</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>Potência do Wi-Fi do ESP32</span>
+        <select value={value.potencia} onChange={set('potencia')}>
+          <option value="0">Máxima</option>
+          <option value="1">Média</option>
+          <option value="2">Baixa</option>
+          <option value="3">Mínima (só se o roteador estiver perto)</option>
+        </select>
+      </label>
+    </>
+  )
+}
+
+const rangeConfig = (r) => ({
+  rssiMinimo: Number(r.rssiMinimo),
+  potencia: Number(r.potencia),
+})
+
 function Select({ label, value, onChange, options }) {
   return (
     <label className="field">
@@ -170,6 +205,7 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
   const [local, setLocal] = useState(SECTOR_DEFAULTS.local)
   const [numero, setNumero] = useState('01')
   const [sensores, setSensores] = useState(DEFAULT_SENSORS)
+  const [alcance, setAlcance] = useState(DEFAULT_RANGE)
   const [withFirmware, setWithFirmware] = useState(true)
   const [eraseAll, setEraseAll] = useState(false)
   const [pp, ss, aa] = local.match(/\d{2}/g)
@@ -203,7 +239,12 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
     flashSector(flasher, onSaved, {
       withFirmware,
       eraseAll,
-      config: { local, numero, sensores: sensorByte(sensores) },
+      config: {
+        local,
+        numero,
+        sensores: sensorByte(sensores),
+        ...rangeConfig(alcance),
+      },
       done: 'Área gravada.',
     })
   }
@@ -244,6 +285,7 @@ function BasicTab({ setores, catalog, defaults, onSaved }) {
           </select>
         </label>
         <SensorPicker value={sensores} onChange={setSensores} />
+        <RangePicker value={alcance} onChange={setAlcance} />
         <Check checked={withFirmware} onChange={setWithFirmware}>
           Gravar o firmware (desmarque para trocar só a área e o número)
         </Check>
@@ -280,6 +322,7 @@ function AdvancedTab({ defaults, onSaved }) {
     chaveServidor: '',
   })
   const [sensores, setSensores] = useState(DEFAULT_SENSORS)
+  const [alcance, setAlcance] = useState(DEFAULT_RANGE)
   const [withFirmware, setWithFirmware] = useState(true)
   const [eraseAll, setEraseAll] = useState(false)
   const fallbacks = { ...SECTOR_DEFAULTS, ...defaults }
@@ -315,7 +358,11 @@ function AdvancedTab({ defaults, onSaved }) {
     flashSector(flasher, onSaved, {
       withFirmware,
       eraseAll,
-      config: { ...config, sensores: sensorByte(sensores) },
+      config: {
+        ...config,
+        sensores: sensorByte(sensores),
+        ...rangeConfig(alcance),
+      },
       done: 'Área gravada com a configuração personalizada.',
     })
   }
@@ -354,6 +401,7 @@ function AdvancedTab({ defaults, onSaved }) {
           autoComplete: 'off',
         })}
         <SensorPicker value={sensores} onChange={setSensores} />
+        <RangePicker value={alcance} onChange={setAlcance} />
         <Check checked={withFirmware} onChange={setWithFirmware}>
           Gravar o firmware
         </Check>
