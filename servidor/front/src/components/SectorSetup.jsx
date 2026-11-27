@@ -134,7 +134,12 @@ function SensorPicker({ value, onChange }) {
           onChange={(e) => set('temperatura')(e.target.value)}
         >
           <option value="dht11">DHT11 (temperatura e umidade)</option>
-          <option value="termistor">Termistor NTC 10 kΩ (só temperatura)</option>
+          <option value="termistor">
+            Termistor NTC 10 kΩ + resistor 10 kΩ (só temperatura)
+          </option>
+          <option value="termistor1k">
+            Termistor NTC 10 kΩ + resistor 1 kΩ (só temperatura, 0 a 60 °C)
+          </option>
           <option value="nenhum">Nenhum</option>
         </select>
       </label>
