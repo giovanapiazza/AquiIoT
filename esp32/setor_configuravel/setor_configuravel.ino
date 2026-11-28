@@ -58,6 +58,7 @@ const unsigned long INTERVALO_TEMPERATURA_MS = 2000; // limite do DHT11
 const unsigned long PRESENCA_EXPIRA_MS = 15000;      // chaveiro manda a cada 5 s; 3 perdidos = saiu
 const unsigned long REENVIO_PRESENCA_MS = 10000;     // presenca sem mudanca; backend: offline apos 120 s
 const uint16_t TIMEOUT_BACKEND_MS = 5000;            // HTTPS: handshake TLS leva 1-2 s
+const unsigned long ESPERA_APOS_FALHA_MS = 5000;     // depois de uma falha, pula os ciclos por 5 s
 const unsigned long DURACAO_BIP_MS = 300;
 const int BIPS_AVISO = 3;
 
@@ -110,6 +111,7 @@ HTTPClient http; // conexao reaproveitada (keep-alive) entre as requisicoes do c
 bool areaRegistrada = false, ipInformado = false, estavaConectado = false;
 
 volatile bool horaDeEnviar = false; // ligada pelo timer, tratada no loop
+unsigned long esperaAteMs = 0; // millis() ate quando nao tenta o servidor (apos falha)
 
 // Desconexoes avisadas pelo Wi-Fi (callback de outra tarefa: so enfileira)
 const int MAX_DESCONEXOES = 8;
@@ -322,11 +324,13 @@ void aoTimer(void*) { horaDeEnviar = true; } // roda na tarefa do esp_timer: so 
 
 // GET (corpo nullptr) ou POST JSON. Devolve o codigo HTTP (< 0 = sem conexao).
 int requisicao(const String& caminho, const String* corpo, String* resposta = nullptr) {
+  servidor.handleClient(); // atende os chaveiros entre uma requisicao e outra
+  if (millis() < esperaAteMs) return -1; // servidor falhou ha pouco: espera
   const bool https = urlBackend.startsWith("https://");
   if (!(https ? http.begin(clienteHttps, urlBackend + caminho) : http.begin(clienteHttp, urlBackend + caminho))) return -1;
   if (corpo) http.addHeader("Content-Type", "application/json");
   const int codigo = corpo ? http.POST(*corpo) : http.GET();
-  if (codigo > 0 && (resposta || codigo >= 400)) {
+  if (codigo > 0 && codigo != 204) { // le o corpo para a conexao reaproveitada ficar limpa; 204 nao tem corpo
     const String texto = http.getString();
     if (resposta) *resposta = texto;
     if (codigo >= 400 && codigo != 409) Serial.printf("[BACKEND] %s -> HTTP %d: %s\n", caminho.c_str(), codigo, texto.c_str());
@@ -334,7 +338,10 @@ int requisicao(const String& caminho, const String* corpo, String* resposta = nu
     Serial.printf("[BACKEND] %s -> %s\n", caminho.c_str(), HTTPClient::errorToString(codigo).c_str());
   }
   http.end(); // com setReuse(true) a conexao fica aberta para a proxima
-  if (codigo < 0) https ? clienteHttps.stop() : clienteHttp.stop();
+  if (codigo < 0 || codigo >= 500) {
+    if (codigo < 0) https ? clienteHttps.stop() : clienteHttp.stop();
+    esperaAteMs = millis() + ESPERA_APOS_FALHA_MS; // nao insiste por ESPERA_APOS_FALHA_MS
+  }
   return codigo;
 }
 
