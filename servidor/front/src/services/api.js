@@ -83,6 +83,20 @@ export const deleteSector = (id) => send('DELETE', `setores/${id}`)
 export const ringSector = (id) =>
   send('POST', `setores/${id}/apitar`, {}, 20000)
 
+// Áudio gravado no painel (PCM 8 bits, 8000 Hz): entra na fila dos ESP32 da
+// área com alto-falante; o servidor espera até ~10 s a entrega
+export async function sendSectorAudio(id, pcm) {
+  const response = await fetch(`${API_URL}/api/setores/${id}/audio`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: pcm,
+    signal: AbortSignal.timeout(20000),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.erro || `HTTP ${response.status}`)
+  return data
+}
+
 // Alertas por limite de sensor
 export const createAlertRule = (rule) => send('POST', 'alertas/regras', rule)
 export const updateAlertRule = (id, rule) =>

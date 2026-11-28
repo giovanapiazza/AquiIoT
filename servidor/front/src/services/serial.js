@@ -129,7 +129,7 @@ export const buildSectorConfig = (values) =>
   )
 
 // Bits SENSOR_* de setor_configuravel.ino. As ligações são fixas (LDR 34,
-// microfone 35, DHT11 ou termistor 32, buzzer 25); o firmware só ativa os marcados.
+// microfone 35, DHT11 ou termistor 32, buzzer 25, alto-falante 26); o firmware só ativa os marcados.
 export const SENSOR_BITS = {
   ldr: 0x01,
   microfone: 0x02,
@@ -137,11 +137,12 @@ export const SENSOR_BITS = {
   termistor: 0x08,
   buzzer: 0x10,
   ntc1k: 0x20, // termistor com resistor fixo de 1 kΩ
+  altofalante: 0x40, // caixa de som ativa no DAC2 (GPIO26), toca o áudio do painel
 }
 const SENSOR_BY_BITS = 0x80
 
-// {ldr, microfone, temperatura: 'nenhum' | 'dht11' | 'termistor' | 'termistor1k', buzzer} -> byte
-export function sensorByte({ ldr, microfone, temperatura, buzzer }) {
+// {ldr, microfone, temperatura: 'nenhum' | 'dht11' | 'termistor' | 'termistor1k', buzzer, altofalante} -> byte
+export function sensorByte({ ldr, microfone, temperatura, buzzer, altofalante }) {
   let value = SENSOR_BY_BITS
   if (ldr) value |= SENSOR_BITS.ldr
   if (microfone) value |= SENSOR_BITS.microfone
@@ -150,6 +151,7 @@ export function sensorByte({ ldr, microfone, temperatura, buzzer }) {
   if (temperatura === 'termistor1k')
     value |= SENSOR_BITS.termistor | SENSOR_BITS.ntc1k
   if (buzzer) value |= SENSOR_BITS.buzzer
+  if (altofalante) value |= SENSOR_BITS.altofalante
   return value
 }
 
@@ -159,6 +161,7 @@ export const DEFAULT_SENSORS = {
   microfone: true,
   temperatura: 'dht11',
   buzzer: false,
+  altofalante: false,
 }
 
 // PADRAO_* de setor_configuravel.ino; rede e servidor vêm de padroes.json,

@@ -1843,3 +1843,16 @@ a.button {
 .flash-form .field input[type='checkbox'] {
   width: 18px;
 }
+.audio-message {
+  display: grid;
+  gap: 12px;
+}
+.audio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.audio-preview {
+  width: 100%;
+  max-width: 28rem;
+}

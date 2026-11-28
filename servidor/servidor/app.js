@@ -11,34 +11,47 @@ function numericId(value, name) {
 // segundos (GET /api/avisos/:esp32) se há aviso para ele: funciona com o ESP32
 // em qualquer rede, porque é ele que abre a conexão, como nos outros envios.
 // Quem pede o aviso espera até `esperaMs` pela entrega; depois o aviso continua
-// na fila até `expiraMs`.
+// na fila até `expiraMs`. Áudio (PCM 8 bits) tem fila própria e sai antes do
+// texto: o ESP32 com alto-falante recebe o áudio na mesma consulta.
 function createAvisos({ esperaMs = 10000, expiraMs = 60000 } = {}) {
-  const pendentes = new Map()
-  function enviar(esp32, mensagem) {
+  const filas = { texto: new Map(), audio: new Map() }
+  function enfileirar(fila, esp32, conteudo) {
     return new Promise(resolve => {
-      const item = pendentes.get(esp32) ?? { esperando: [] }
-      Object.assign(item, { mensagem, criado: Date.now() })
+      const item = fila.get(esp32) ?? { esperando: [] }
+      Object.assign(item, { conteudo, criado: Date.now() })
       item.esperando.push(resolve)
-      pendentes.set(esp32, item)
+      fila.set(esp32, item)
       setTimeout(() => resolve(false), esperaMs).unref?.()
     })
   }
-  function retirar(esp32) {
-    const item = pendentes.get(esp32)
+  function tirar(fila, esp32) {
+    const item = fila.get(esp32)
     if (!item) return null
-    pendentes.delete(esp32)
+    fila.delete(esp32)
     if (Date.now() - item.criado > expiraMs) return null
     item.esperando.forEach(resolve => resolve(true))
-    return item.mensagem
+    return item.conteudo
   }
-  return { enviar, retirar }
+  return {
+    enviar: (esp32, mensagem) => enfileirar(filas.texto, esp32, mensagem),
+    enviarAudio: (esp32, audio) => enfileirar(filas.audio, esp32, audio),
+    retirar: esp32 => tirar(filas.texto, esp32),
+    retirarAudio: esp32 => tirar(filas.audio, esp32),
+  }
 }
+
+// Áudio do painel: PCM sem sinal, 8 bits, mono, 8000 amostras/s (o navegador
+// converte). 10 s = 80 kB, o que cabe na RAM livre do ESP32 com Wi-Fi e TLS.
+const AUDIO_TAXA = 8000
+const AUDIO_MAX_BYTES = AUDIO_TAXA * 10
 
 function createApp(repository, { avisos = createAvisos() } = {}) {
   const app = express()
   app.use(cors())
   app.use(express.json({ limit: '32kb' }))
+  app.use(express.raw({ type: 'application/octet-stream', limit: AUDIO_MAX_BYTES + 1024 }))
   app.use((req, res, next) => {
+    if (Buffer.isBuffer(req.body)) return next()
     if (['POST', 'PUT'].includes(req.method) && (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new HttpError(400, 'Envie um objeto JSON.'))
     next()
   })
@@ -87,12 +100,29 @@ function createApp(repository, { avisos = createAvisos() } = {}) {
     const resultados = await Promise.all(alvos.map(async ({ esp32, buzzer }) =>
       // Sem buzzer marcado na gravação, o ESP32 nem consulta a fila
       buzzer === false ? { esp32, buzzer, entregue: false } : { esp32, buzzer, entregue: await avisos.enviar(esp32, mensagem) }))
-    repository.recordBuzzer(id, resultados)
+    repository.recordBuzzer(id, resultados.map(({ esp32, buzzer, entregue }) => ({ esp32, buzzer, entregue })))
+    res.json({ resultados: resultados.map(({ esp32, buzzer, entregue }) => ({ esp32, buzzer, entregue })) })
+  })
+  // Áudio gravado no painel: entra na fila dos ESP32 da área com alto-falante
+  app.post('/api/setores/:id/audio', async (req, res) => {
+    const id = numericId(req.params.id, 'setor')
+    if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'Envie o áudio como application/octet-stream (PCM 8 bits, 8000 Hz).')
+    if (req.body.length < AUDIO_TAXA / 4) throw new HttpError(400, 'Áudio curto demais.')
+    if (req.body.length > AUDIO_MAX_BYTES) throw new HttpError(413, `O áudio pode ter no máximo ${AUDIO_MAX_BYTES / AUDIO_TAXA} s.`)
+    const alvos = repository.sectorTargets(id)
+    if (!alvos.length) throw new HttpError(409, 'Esta área ainda não tem ESP32 cadastrado.')
+    const audio = Buffer.from(req.body)
+    const resultados = await Promise.all(alvos.map(async ({ esp32, altoFalante }) =>
+      altoFalante === false ? { esp32, altoFalante, entregue: false } : { esp32, altoFalante, entregue: await avisos.enviarAudio(esp32, audio) }))
+    repository.recordAudio(id, resultados, audio.length / AUDIO_TAXA)
     res.json({ resultados })
   })
-  // Consulta do ESP32: 200 com o texto do aviso, ou 204 sem aviso
+  // Consulta do ESP32: 200 com o áudio (application/octet-stream) ou com o
+  // texto do aviso, ou 204 sem aviso
   app.get('/api/avisos/:esp32', (req, res) => {
     if (!/^[\w-]{1,40}$/.test(req.params.esp32)) throw new HttpError(400, 'Identificador de ESP32 inválido.')
+    const audio = avisos.retirarAudio(req.params.esp32)
+    if (audio) return res.set('X-Taxa-Amostragem', String(AUDIO_TAXA)).type('application/octet-stream').send(audio)
     const mensagem = avisos.retirar(req.params.esp32)
     if (mensagem === null) return res.status(204).end()
     res.type('text/plain').send(mensagem)
@@ -148,4 +178,4 @@ function createApp(repository, { avisos = createAvisos() } = {}) {
   })
   return app
 }
-module.exports = { createApp, createAvisos }
+module.exports = { createApp, createAvisos, AUDIO_TAXA, AUDIO_MAX_BYTES }

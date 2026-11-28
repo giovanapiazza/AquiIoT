@@ -4,13 +4,17 @@
 //
 // Wi-Fi em dois modos: cria a rede invisivel dos chaveiros (recebe POST /presenca)
 // e conecta na rede com acesso ao backend (envia no padrao PPSSAATTNN).
-// Avisos sonoros vem da fila do servidor (GET /api/avisos/<id>).
+// Avisos sonoros vem da fila do servidor (GET /api/avisos/<id>): texto toca o
+// buzzer; audio gravado no painel (PCM 8 bits, 8 kHz) toca no alto-falante (DAC2).
 //
 // Funcionamento:
 //   - um timer (esp_timer) dispara a cada 2 s e so liga a flag horaDeEnviar
 //     (nada de HTTP dentro do callback do timer);
 //   - o loop atende os chaveiros, confere quem saiu, le os sensores, toca o
-//     buzzer e, com a flag ligada, chama enviarCiclo(), que manda tudo ao servidor.
+//     buzzer, solta o audio que terminou e, com a flag ligada, chama enviarCiclo(),
+//     que manda tudo ao servidor;
+//   - o audio toca por interrupcao de um timer de hardware (uma amostra no DAC a
+//     cada 125 us), entao o loop continua atendendo os chaveiros enquanto toca.
 #include <WiFi.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
@@ -21,6 +25,8 @@
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include <esp_wifi_ap_get_sta_list.h>
+#include <esp_heap_caps.h>
+#include <hal/dac_ll.h>
 
 // Rede com internet e backend padrao vem de segredos.h
 #if __has_include("segredos.h")
@@ -41,11 +47,12 @@ const char* PADRAO_CHAVE_DISPOSITIVO = "MUDE_ESTA_CHAVE_DOS_CHAVEIROS";
 // Sensores (bits do campo "sensores"). Ligacoes fixas:
 //   LDR GPIO34 (3V3-LDR-GPIO34-10k-GND) | microfone GPIO35 (AO)
 //   DHT11 ou termistor GPIO32 (3V3-NTC-GPIO32-10k ou 1k-GND) | buzzer passivo GPIO25 (1k)
+//   alto-falante GPIO26 (DAC2): GPIO26-1k-(+)10uF(-)-ponta do P3 da caixa ativa; malha no GND
 const uint8_t SENSOR_LDR = 0x01, SENSOR_MICROFONE = 0x02, SENSOR_DHT11 = 0x04, SENSOR_TERMISTOR = 0x08,
-              SENSOR_BUZZER = 0x10, SENSOR_NTC_1K = 0x20, SENSORES_POR_BITS = 0x80;
+              SENSOR_BUZZER = 0x10, SENSOR_NTC_1K = 0x20, SENSOR_ALTOFALANTE = 0x40, SENSORES_POR_BITS = 0x80;
 const uint8_t PADRAO_SENSORES = SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11;
 const uint8_t SENSORES_LEITURA = SENSOR_LDR | SENSOR_MICROFONE | SENSOR_DHT11 | SENSOR_TERMISTOR;
-const int PINO_LDR = 34, PINO_MICROFONE = 35, PINO_DHT = 32, PINO_BUZZER = 25;
+const int PINO_LDR = 34, PINO_MICROFONE = 35, PINO_DHT = 32, PINO_BUZZER = 25, PINO_ALTOFALANTE = 26;
 
 // Termistor NTC 10 kOhm, B = 3950
 const float NTC_R0 = 10000.0f, NTC_BETA = 3950.0f, NTC_VCC_MV = 3300.0f, NTC_MAX_MV_0DB = 950.0f;
@@ -61,6 +68,11 @@ const uint16_t TIMEOUT_BACKEND_MS = 5000;            // HTTPS: handshake TLS lev
 const unsigned long ESPERA_APOS_FALHA_MS = 5000;     // depois de uma falha, pula os ciclos por 5 s
 const unsigned long DURACAO_BIP_MS = 300;
 const int BIPS_AVISO = 3;
+
+// Audio do painel: PCM sem sinal, 8 bits, mono. O servidor limita a 10 s (80 kB).
+const uint32_t AUDIO_TAXA_PADRAO = 8000;
+const size_t AUDIO_MAX_BYTES = 80000;
+const size_t AUDIO_RESERVA_RAM = 32 * 1024; // deixa RAM para o TLS e o Wi-Fi
 
 const int MAX_CHAVEIROS = 8, MAX_CLIENTES_WIFI = 4, MARGEM_RSSI_DB = 5;
 const wifi_power_t POTENCIAS[] = {WIFI_POWER_19_5dBm, WIFI_POWER_11dBm, WIFI_POWER_5dBm, WIFI_POWER_2dBm};
@@ -161,7 +173,7 @@ void carregarConfiguracao() {
   senhaChaveiros = ouPadrao(c.senhaChaveiros, sizeof(c.senhaChaveiros), PADRAO_SENHA_CHAVEIROS);
   chaveDispositivo = ouPadrao(c.chave, sizeof(c.chave), PADRAO_CHAVE_DISPOSITIVO);
 
-  if (c.sensores & SENSORES_POR_BITS) sensores = c.sensores & 0x3f;
+  if (c.sensores & SENSORES_POR_BITS) sensores = c.sensores & 0x7f;
   else sensores = c.sensores == 2 ? 0 : PADRAO_SENSORES;
   if (ativo(SENSOR_DHT11)) sensores &= ~SENSOR_TERMISTOR; // mesmo pino: DHT11 tem prioridade
   if (!ativo(SENSOR_TERMISTOR)) sensores &= ~SENSOR_NTC_1K;
@@ -170,9 +182,9 @@ void carregarConfiguracao() {
 }
 
 String nomesSensores() {
-  const char* nomes[] = {"LDR", "microfone", "DHT11", "termistor", "buzzer", "resistor 1k"};
+  const char* nomes[] = {"LDR", "microfone", "DHT11", "termistor", "buzzer", "resistor 1k", "alto-falante"};
   String t;
-  for (int i = 0; i < 6; i++) if (ativo(1 << i)) t += (t.length() ? ", " : "") + String(nomes[i]);
+  for (int i = 0; i < 7; i++) if (ativo(1 << i)) t += (t.length() ? ", " : "") + String(nomes[i]);
   return t.length() ? t : "nenhum";
 }
 
@@ -319,6 +331,112 @@ void tratarAviso(const String& texto) { // ponto para outros avisos (LED, displa
   if (ativo(SENSOR_BUZZER) && buzzerPronto) { bipsRestantes = BIPS_AVISO * 2; proximoBipMs = millis(); }
 }
 
+// ---- ALTO-FALANTE (DAC2, GPIO26) ----
+// A interrupcao do timer so copia a proxima amostra para o registrador do DAC
+// (dac_ll_update_output_value e inline, seguro em ISR); o loop libera o buffer.
+hw_timer_t* timerAudio = nullptr;
+uint8_t* audioDados = nullptr;
+volatile size_t audioTamanho = 0, audioPosicao = 0;
+volatile bool audioTocando = false;
+
+void IRAM_ATTR aoAmostraAudio() {
+  if (!audioTocando) return;
+  if (audioPosicao < audioTamanho) {
+    dac_ll_update_output_value(DAC_CHAN_1, audioDados[audioPosicao++]);
+  } else {
+    dac_ll_update_output_value(DAC_CHAN_1, 128); // volta ao meio: sem estalo
+    audioTocando = false;
+  }
+}
+
+void iniciarAltoFalante() {
+  dacWrite(PINO_ALTOFALANTE, 128); // liga o DAC2 no meio da escala (1,65 V)
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  timerAudio = timerBegin(1000000); // 1 MHz: periodo em microssegundos
+  if (timerAudio) { timerAttachInterrupt(timerAudio, &aoAmostraAudio); timerStop(timerAudio); }
+#else
+  timerAudio = timerBegin(1, 80, true);
+  if (timerAudio) timerAttachInterrupt(timerAudio, &aoAmostraAudio, true);
+#endif
+  if (!timerAudio) Serial.println("[AUDIO] Falha ao criar o timer do alto-falante.");
+}
+
+void pararAudio() {
+  if (!timerAudio) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  timerStop(timerAudio);
+#else
+  timerAlarmDisable(timerAudio);
+#endif
+  audioTocando = false;
+  dac_ll_update_output_value(DAC_CHAN_1, 128);
+  free(audioDados);
+  audioDados = nullptr;
+  audioTamanho = audioPosicao = 0;
+}
+
+void tocarAudio(uint8_t* dados, size_t tamanho, uint32_t taxa) {
+  audioDados = dados;
+  audioTamanho = tamanho;
+  audioPosicao = 0;
+  audioTocando = true;
+  const uint64_t periodo = 1000000ULL / taxa;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  timerWrite(timerAudio, 0);
+  timerAlarm(timerAudio, periodo, true, 0);
+  timerStart(timerAudio);
+#else
+  timerWrite(timerAudio, 0);
+  timerAlarmWrite(timerAudio, periodo, true);
+  timerAlarmEnable(timerAudio);
+#endif
+  Serial.printf("[AUDIO] Tocando %.1f s (%u bytes, %u Hz).\n", tamanho / static_cast<float>(taxa),
+                static_cast<unsigned>(tamanho), static_cast<unsigned>(taxa));
+}
+
+void atualizarAudio() { // terminou de tocar: para o timer e libera a RAM
+  if (audioDados && !audioTocando) { pararAudio(); Serial.println("[AUDIO] Fim."); }
+}
+
+// Le o corpo binario da resposta (o audio) em partes, atendendo os chaveiros
+// entre uma parte e outra. false = a conexao ficou com sobra e deve ser fechada.
+bool receberAudio() {
+  const int tamanho = http.getSize(); // -1 = sem Content-Length
+  const long taxaInformada = http.header("X-Taxa-Amostragem").toInt();
+  const uint32_t taxa = (taxaInformada >= 4000 && taxaInformada <= 22050) ? taxaInformada : AUDIO_TAXA_PADRAO;
+  if (audioDados) pararAudio(); // audio novo substitui o que estiver tocando
+  const size_t livre = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  size_t capacidade = tamanho > 0 ? min(static_cast<size_t>(tamanho), AUDIO_MAX_BYTES) : AUDIO_MAX_BYTES;
+  if (livre < AUDIO_RESERVA_RAM + 4000) capacidade = 0;
+  else capacidade = min(capacidade, livre - AUDIO_RESERVA_RAM);
+  uint8_t* dados = capacidade ? static_cast<uint8_t*>(malloc(capacidade)) : nullptr;
+  if (!dados) {
+    Serial.printf("[AUDIO] Sem RAM para o audio (%u bytes livres em um bloco).\n", static_cast<unsigned>(livre));
+    return false;
+  }
+  WiFiClient* stream = http.getStreamPtr();
+  size_t lidos = 0;
+  unsigned long ultimoDado = millis();
+  while (lidos < capacidade && stream && (stream->connected() || stream->available()) &&
+         millis() - ultimoDado < TIMEOUT_BACKEND_MS) {
+    const int disponivel = stream->available();
+    if (disponivel > 0) {
+      lidos += stream->read(dados + lidos, min(static_cast<size_t>(disponivel), capacidade - lidos));
+      ultimoDado = millis();
+    } else {
+      servidor.handleClient();
+      delay(1);
+    }
+  }
+  const bool completo = tamanho > 0 && lidos == static_cast<size_t>(tamanho);
+  if (!completo)
+    Serial.printf("[AUDIO] %s: recebeu %u de %d bytes.\n", lidos == capacidade ? "Pouca RAM" : "Download incompleto",
+                  static_cast<unsigned>(lidos), tamanho);
+  if (lidos >= 800) tocarAudio(dados, lidos, taxa);
+  else free(dados);
+  return completo;
+}
+
 // ---- ENVIO AO SERVIDOR (um ciclo a cada tick do timer) ----
 void aoTimer(void*) { horaDeEnviar = true; } // roda na tarefa do esp_timer: so marca
 
@@ -330,7 +448,10 @@ int requisicao(const String& caminho, const String* corpo, String* resposta = nu
   if (!(https ? http.begin(clienteHttps, urlBackend + caminho) : http.begin(clienteHttp, urlBackend + caminho))) return -1;
   if (corpo) http.addHeader("Content-Type", "application/json");
   const int codigo = corpo ? http.POST(*corpo) : http.GET();
-  if (codigo > 0 && codigo != 204) { // le o corpo para a conexao reaproveitada ficar limpa; 204 nao tem corpo
+  bool fecharConexao = codigo < 0;
+  if (codigo == 200 && !corpo && http.header("Content-Type").startsWith("application/octet-stream")) {
+    fecharConexao = !receberAudio(); // sobra no socket: nao da para reaproveitar
+  } else if (codigo > 0 && codigo != 204) { // le o corpo para a conexao reaproveitada ficar limpa; 204 nao tem corpo
     const String texto = http.getString();
     if (resposta) *resposta = texto;
     if (codigo >= 400 && codigo != 409) Serial.printf("[BACKEND] %s -> HTTP %d: %s\n", caminho.c_str(), codigo, texto.c_str());
@@ -338,8 +459,8 @@ int requisicao(const String& caminho, const String* corpo, String* resposta = nu
     Serial.printf("[BACKEND] %s -> %s\n", caminho.c_str(), HTTPClient::errorToString(codigo).c_str());
   }
   http.end(); // com setReuse(true) a conexao fica aberta para a proxima
+  if (fecharConexao) https ? clienteHttps.stop() : clienteHttp.stop();
   if (codigo < 0 || codigo >= 500) {
-    if (codigo < 0) https ? clienteHttps.stop() : clienteHttp.stop();
     esperaAteMs = millis() + ESPERA_APOS_FALHA_MS; // nao insiste por ESPERA_APOS_FALHA_MS
   }
   return codigo;
@@ -399,12 +520,13 @@ bool enviarSensores() {
   return true;
 }
 
-// Fila de avisos (GET /api/avisos/<id>): 200 = texto, 204 = nada. Funciona em qualquer rede.
+// Fila de avisos (GET /api/avisos/<id>): 200 = texto ou audio (application/octet-stream,
+// tocado ja em requisicao), 204 = nada. Funciona em qualquer rede.
 bool buscarAviso() {
-  if (!ativo(SENSOR_BUZZER)) return true;
+  if (!ativo(SENSOR_BUZZER | SENSOR_ALTOFALANTE)) return true;
   String texto;
   const int codigo = requisicao("/api/avisos/" + espId, nullptr, &texto);
-  if (codigo == 200) tratarAviso(texto.substring(0, 200));
+  if (codigo == 200 && texto.length()) tratarAviso(texto.substring(0, 200));
   return codigo > 0 && codigo < 500;
 }
 
@@ -433,6 +555,7 @@ void setup() {
   if (ativo(SENSOR_DHT11)) dht.begin();
   if (ativo(SENSOR_TERMISTOR)) analogSetPinAttenuation(PINO_DHT, ativo(SENSOR_NTC_1K) ? ADC_0db : ADC_11db);
   if (ativo(SENSOR_BUZZER)) iniciarBuzzer();
+  if (ativo(SENSOR_ALTOFALANTE)) iniciarAltoFalante();
 
   // Rede dos chaveiros + rede do roteador. O radio e um so: a potencia vale para as duas.
   WiFi.onEvent(eventoWifi);
@@ -449,6 +572,8 @@ void setup() {
   http.setReuse(true);
   http.setConnectTimeout(TIMEOUT_BACKEND_MS);
   http.setTimeout(TIMEOUT_BACKEND_MS);
+  const char* cabecalhosResposta[] = {"Content-Type", "X-Taxa-Amostragem"};
+  http.collectHeaders(cabecalhosResposta, 2); // o audio vem como application/octet-stream
 
   const char* cabecalhos[] = {"X-Device-Key"};
   servidor.collectHeaders(cabecalhos, 1);
@@ -468,6 +593,7 @@ void loop() {
   verificarSaidas();
   lerSensores();
   atualizarBuzzer();
+  atualizarAudio();
 
   const bool conectado = WiFi.status() == WL_CONNECTED;
   if (conectado != estavaConectado) {

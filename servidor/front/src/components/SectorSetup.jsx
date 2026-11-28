@@ -147,6 +147,9 @@ function SensorPicker({ value, onChange }) {
       <Check checked={value.buzzer} onChange={set('buzzer')}>
         Buzzer (GPIO25, toca nos avisos do servidor)
       </Check>
+      <Check checked={value.altofalante} onChange={set('altofalante')}>
+        Alto-falante (caixa de som ativa no GPIO26, toca o áudio gravado no painel)
+      </Check>
     </div>
   )
 }

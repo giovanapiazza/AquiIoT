@@ -13,6 +13,7 @@ import { useNow } from '../hooks/useNow'
 import { SensorSummary, SensorTiles } from '../components/SensorReadings'
 import SensorChart from '../components/SensorChart'
 import { AreaNamesForm } from '../components/NameEditor'
+import AudioMessage from '../components/AudioMessage'
 
 // "ESP32 sem enviar dados há 12 min" quando os sensores param de chegar
 export function StaleNotice({ setor, minutes, now }) {
@@ -112,6 +113,8 @@ function AreaSheet({ setor, setores, dispositivos, eventos, configuracoes, updat
         Editar nomes e descrição
       </button>
       <BuzzerButton setor={setor} />
+      <h3 className="sheet-section">Áudio na caixa de som</h3>
+      <AudioMessage setor={setor} />
       <h3 className="sheet-section">Sensores</h3>
       <StaleNotice setor={setor} minutes={configuracoes.avisoSemDadosMin} now={now} />
       <SensorTiles setor={setor} onOpen={setChart} />
