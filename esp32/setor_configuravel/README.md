@@ -2,11 +2,23 @@
 
 Firmware do ESP32 de setor gravado pela interface, no botão **Adicionar
 setor**: cria a rede invisível dos chaveiros, conecta numa rede com acesso ao
-backend (HTTP ou HTTPS) e envia presenças, saídas, sensores escolhidos na gravação e o próprio IP no padrão PPSSAATTNN. Recebe avisos do servidor em
-`POST /aviso` (`X-API-Key`), tratados em `tratarAviso()`.
+backend (HTTP ou HTTPS) e envia presenças, saídas, sensores escolhidos na gravação e o próprio IP no padrão PPSSAATTNN. Busca os avisos sonoros na fila do servidor, tratados em `tratarAviso()`.
 
 - **Básica**: planta, setor, área e número do ESP32 em listas (do cadastro de
   `servidor/servidor/identificacao.js`) e os sensores.
+
+## Funcionamento
+
+Um timer (`esp_timer`) dispara a cada 2 s e só liga uma flag; o HTTP nunca
+roda dentro do callback. O `loop()` atende os chaveiros (`POST /presenca`),
+confere quem saiu (na hora, quando o Wi-Fi avisa que o chaveiro desconectou, ou após 15 s sem presença), lê os sensores e toca o buzzer; quando a flag está ligada,
+chama `enviarCiclo()`, que manda ao servidor, nesta ordem: cadastro da área e
+IP (uma vez), saídas pendentes, presenças (novas ou com nome novo na hora;
+sem mudança a cada 10 s), sensores e a busca de aviso. A conexão com o
+servidor é reaproveitada entre as requisições (keep-alive); se o servidor não
+responder, o resto fica para o próximo ciclo. O intervalo dos sensores fica
+em `INTERVALO_SENSORES_MS` (2000 = todo ciclo; use 30000 para voltar ao
+antigo). O microfone guarda o pico a pico entre um envio e outro.
 
 ## Sensores
 
@@ -71,6 +83,7 @@ Os dois ficam nos bytes 470 e 471 da `ConfigSetor` (antes sobra de alinhamento);
 
 O botão **Tocar buzzer** da ficha da área deixa um aviso numa fila do servidor.
 Cada ESP32 gravado com o buzzer marcado consulta `GET /api/avisos/<id do ESP32>`
-a cada 3 s (200 = toca 3 bipes, 204 = nada). Como é o ESP32 que abre a
-conexão, funciona com cada ESP32 numa rede diferente. O `POST /aviso` local
-continua disponível para quem estiver na mesma rede.
+a cada 2 s, no ciclo de envio (200 = toca 3 bipes, 204 = nada). Como é o ESP32 que abre a
+conexão, funciona com cada ESP32 numa rede diferente. O antigo `POST /aviso`
+local saiu do firmware (o servidor só usa a fila); o campo `chaveServidor` da
+`ConfigSetor` continua no layout, sem uso.
