@@ -330,77 +330,13 @@ As tecnologias de software e protocolos específicos serão documentados conform
 
 # 🏃 Organização do desenvolvimento
 
-O projeto será desenvolvido utilizando princípios da metodologia **Scrum**.
+A equipe de três integrantes desenvolveu o AquiIoT em **três sprints**, com rodízio na função de Scrum Master. As atividades foram organizadas no [Trello do PI V](https://trello.com/b/74oufKf9/piv), e o código e a documentação foram versionados neste repositório.
 
-A equipe é composta por **três integrantes** e o desenvolvimento será dividido em **Sprints de aproximadamente 15 dias**.
-
-As atividades serão organizadas utilizando o **Trello**, enquanto códigos e documentação serão versionados neste repositório.
-
----
-
-## Sprint 1 — Planejamento e arquitetura
-
-Nesta Sprint será realizado o planejamento inicial do AquiIoT, incluindo levantamento de requisitos, definição da arquitetura, seleção inicial dos componentes, organização do repositório e configuração dos ambientes de desenvolvimento. Também serão realizados os primeiros testes de comunicação entre os microcontroladores.
-
-**Resultado esperado:** arquitetura do sistema definida, requisitos documentados e primeira comunicação entre os dispositivos funcionando.
-
----
-
-## Sprint 2 — Desenvolvimento do chaveiro
-
-Nesta Sprint será desenvolvida a primeira versão funcional do chaveiro AquiIoT. Serão integrados o microcontrolador, sensor de temperatura, sensor de luminosidade e buzzer. Também será implementada a identificação individual do dispositivo e realizados testes iniciais de alimentação e comunicação.
-
-**Resultado esperado:** chaveiro capaz de realizar leituras dos sensores, possuir identificação própria, comunicar-se com o sistema e emitir alertas pelo buzzer.
-
----
-
-## Sprint 3 — Localização por setores
-
-Nesta Sprint será desenvolvido o mecanismo de localização indoor baseado em setores. Diferentes ESP32 serão instalados como pontos fixos e serão realizados testes de movimentação dos chaveiros entre os ambientes.
-
-**Resultado esperado:** identificar em qual setor determinado chaveiro está localizado e detectar sua movimentação entre diferentes setores.
-
----
-
-## Sprint 4 — Integração com a Raspberry Pi
-
-Nesta Sprint será realizada a integração dos dispositivos com a Raspberry Pi. Será implementada a comunicação para envio das informações de localização e sensores até a unidade central, além do início do desenvolvimento do servidor e armazenamento dos dados.
-
-**Resultado esperado:** dados dos chaveiros sendo transmitidos pelos pontos fixos e recebidos corretamente pela Raspberry Pi.
-
----
-
-## Sprint 5 — Interface e sistema de alertas
-
-Nesta Sprint será desenvolvida a interface gráfica do AquiIoT e realizada a integração dos mecanismos de atuação. O sistema deverá apresentar os dispositivos e seus dados em tempo real, permitir o acionamento do buzzer dos chaveiros e utilizar o alto-falante conectado à Raspberry Pi para alertas centralizados.
-
-**Resultado esperado:** sistema integrado capaz de monitorar os chaveiros e realizar ações e alertas por meio da interface.
-
----
-
-## Sprint 6 — Testes e validação
-
-Nesta Sprint serão realizados testes integrados do sistema, incluindo localização, sensores, comunicação, buzzer, alto-falante, servidor e interface.
-
-Serão avaliados aspectos como:
-
-- estabilidade da comunicação;
-- identificação correta dos setores;
-- latência;
-- perda de conexão;
-- reconexão;
-- comportamento diante de obstáculos;
-- funcionamento simultâneo de diferentes chaveiros.
-
-**Resultado esperado:** versão estável do AquiIoT, acompanhada dos resultados experimentais e das correções identificadas durante os testes.
-
----
-
-## Sprint 7 — Finalização
-
-Nesta Sprint serão realizadas as correções finais, organização do código, atualização da documentação, consolidação dos resultados e preparação da demonstração final.
-
-**Resultado esperado:** versão final e demonstrável do AquiIoT, acompanhada da documentação técnica e dos resultados obtidos durante seu desenvolvimento.
+| Sprint | Scrum Master | Foco |
+| --- | --- | --- |
+| **1** | **Giovana** | Planejamento, levantamento de requisitos, definição da arquitetura e desenvolvimento das primeiras provas de conceito. |
+| **2** | **Luís** | Integração dos dispositivos com a central, incluindo comunicação, sensores, armazenamento dos dados e interface de monitoramento. |
+| **3** | **Vitor** | Testes de alcance, estabilidade e transição entre setores, ajustes finais, documentação e preparação da demonstração. |
 
 ---
 
