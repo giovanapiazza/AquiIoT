@@ -24,8 +24,13 @@ dist-ssr
 *.sw?
 
 # Dados persistentes SQLite e backups locais
-backend/data/
+servidor/banco/data/
 *.sqlite
 *.sqlite-*
 *.db
 *.db-*
+
+# Binários exportados pelo Arduino IDE ("Exportar binário compilado") dentro
+# das pastas dos firmwares: embutem as redes e senhas de segredos.h
+/esp32/*/build/
+/esp8266/*/build/

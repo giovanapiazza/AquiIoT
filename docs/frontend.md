@@ -1,15 +1,19 @@
 # Interface AquiIoT
 
-Com Node.js 24 ou superior, execute `npm --prefix backend ci` e
-`npm --prefix backend start`. Em outro terminal, execute `npm run dev` na raiz.
-Use `npm run build` para compilar e `npm run lint` para verificar o código.
+Com Node.js 24 ou superior, execute `npm --prefix servidor/servidor ci` e
+`npm --prefix servidor/servidor start`. Em outro terminal, execute `npm --prefix servidor/front ci` e
+`npm --prefix servidor/front run dev`.
+Use `npm --prefix servidor/front run build` para compilar e
+`npm --prefix servidor/front run lint` para verificar o código.
+Para subir API, banco e interface em contêineres com hot reload, sem instalar
+Node.js, veja [ambiente-dev.md](ambiente-dev.md).
 
 A API padrão é `http://localhost:3000`. Para outro endereço, configure
-`VITE_API_URL` em um arquivo `.env.local` e reinicie o Vite. Não inclua `/api`
-no endereço. As consultas GET são centralizadas em `src/services/api.js`.
+`VITE_API_URL` em `servidor/front/.env.local` e reinicie o Vite. Não inclua `/api`
+no endereço. As consultas GET são centralizadas em `servidor/front/src/services/api.js`.
 
-As cinco páginas usam URLs com hash (`#dispositivos`, `#setores`, `#historico`,
-`#configuracoes` e `#visao-geral`). A navegação não recarrega a aplicação e
+As seis páginas usam URLs com hash (`#dispositivos`, `#setores`, `#historico`,
+`#alertas`, `#configuracoes` e `#visao-geral`). A navegação não recarrega a aplicação e
 suporta voltar/avançar do navegador. O layout mantém o menu e o cabeçalho comuns.
 
 A preferência de atualização (2, 5 ou 10 segundos) é aplicada imediatamente,
@@ -44,3 +48,36 @@ da API.
   [database.md](database.md).
 
 Datas completas do histórico são exibidas e filtradas no fuso `America/Sao_Paulo`, inclusive perto da meia-noite; o armazenamento permanece em UTC.
+
+## Gravar e configurar chaveiros
+
+O botão **Gravar chaveiro**, ao lado de **Adicionar dispositivo**, grava o
+firmware de [`esp8266/chaveiro_configuravel/`](../esp8266/chaveiro_configuravel/README.md) no
+ESP-01S junto com a configuração, sem editar o `.ino`: a aba Básica grava o
+nome do usuário e o número do chaveiro com a rede e o servidor padrão do
+firmware; a aba Avançada grava tudo o que for preenchido. Usa a Web Serial (`esptool-js`), disponível no Chrome, no Edge
+e no Firefox 151+, e só em contexto seguro: `http://localhost` ou `https://`.
+Aberta pelo IP da Raspberry Pi em `http://`, a página não acessa a porta serial.
+O `.bin` servido fica em `servidor/front/public/firmware/chaveiro_configuravel.bin`.
+
+## Adicionar setor
+
+O botão **Adicionar setor** (Visão geral, Dispositivos e Setores) grava o
+ESP32 de setor de [`esp32/setor_configuravel/`](../esp32/setor_configuravel/README.md) pela
+Web Serial, com as mesmas abas Básica (listas de planta, setor, área e número)
+e Avançada (todos os campos). Os `.bin` dos dois botões são gerados por
+`scripts/gerar_firmwares.sh` e versionados em `servidor/front/public/firmware/`,
+para o servidor recebê-los com `git pull`. O do setor leva a rede, a senha e o
+backend de `esp32/setor_configuravel/segredos.h`: recompile e faça commit ao trocá-los.
+
+## Alertas e exclusão
+
+A página **Alertas** define regras por limite de sensor (por exemplo,
+temperatura acima de 30 °C numa área ou em todas) e lista os alertas abertos e
+os encerrados recentemente. Os alertas abertos são consultados junto com os
+demais dados: o menu mostra um selo com os que ninguém marcou como vistos, a
+página Agora mostra uma faixa no topo e destaca a placa da área afetada.
+
+Os painéis de um chaveiro e de uma área têm **Excluir** no final, com
+confirmação. A exclusão apaga junto o histórico do item; veja
+[database.md](database.md#exclusão-de-chaveiros-e-áreas).
